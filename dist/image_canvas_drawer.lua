@@ -3057,6 +3057,11 @@ function App.start()
 		App.setStatus("already drawing", COL.bad)
 		return
 	end
+	if not App.rect and not App._candidates then
+		-- first run in an unknown place: try to find the canvas for the user
+		App.log("no rect yet — scanning for a drawing surface", COL.dim)
+		App.scanCanvas()
+	end
 	if not App.plan then
 		App.makePlan(true)
 	end
