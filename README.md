@@ -69,14 +69,15 @@
 1. 把 [`dist/image_canvas_drawer.lua`](dist/image_canvas_drawer.lua) 的内容放进执行器执行，或用你自己的托管地址：
 
    ```lua
-   loadstring(game:HttpGet("https://raw.githubusercontent.com/YOUR_USER/YOUR_REPO/main/dist/image_canvas_drawer.lua"))()
+   loadstring(game:HttpGet("https://raw.githubusercontent.com/qfmy78/image-canvas-drawer/main/dist/image_canvas_drawer.lua"))()
    ```
 
 2. 进游戏，走到画布前，让画布尽量正对镜头、不要被 UI 挡住。
 3. 面板里填图片来源 → 点 **Load**。
-4. 定位画布：
-   - 画布是一个零件：在输入框填零件名（默认 `Canvas`），点 **Auto part**；
-   - 或者点 **TL** 后在画布左上角点一下，点 **BR** 后在右下角点一下。
+4. 定位画布（三种方式，任选）：
+   - **Scan canvas**：自动扫全图，按"扁平程度 / 面积 / 名字含 canvas·paint·draw / 有 SurfaceGui·Decal / 是否正对镜头"打分，直接框住最像画布的那个；点 **Next** 换下一个候选。
+   - 已知零件名：填进输入框 → **Auto part**。
+   - 手动：**TL** 点左上角、**BR** 点右下角。
    - 屏幕上会出现蓝色边框，确认它正好套住画布。
 5. 调整 **Grid**（横/竖格数）或 **spacing**（每格像素）+ **Plan** 看格子数。
 6. 选 **Mode**：先试 `dots`，慢的话改 `lines`。
@@ -92,7 +93,9 @@
 | --- | --- |
 | 图片输入框 + **Load** | 图片地址/路径，载入并自动规划一次 |
 | **Fit** | 用当前 spacing 反推网格数量 |
-| 零件名 + **Auto part** | 自动找到该零件并把可见面投影成矩形 |
+| **Scan canvas** / **Next** | 自动扫描并框住最像画布的表面，`Next` 循环候选 |
+| 零件名 + **Auto part** | 按名字定位并把可见面投影成矩形 |
+| **Save profile** / **Copy profile** | 把当前调参按 PlaceId 记住 / 复制成 JSON（方便发给我做成内置预设） |
 | **TL** / **BR** | 手动点选左上角 / 右下角（点完自动成矩形） |
 | **Grid** 两个输入框 | 目标网格列数/行数（0 或留空 = 按图片比例推） |
 | **spacing** | 每格占多少屏幕像素，用来反推 grid |
@@ -108,6 +111,19 @@
 | 底部进度条 | 进度 + 剩余时间估计 |
 
 ---
+
+## 适配你自己的服务器
+
+脚本不绑定任何游戏的 Remote，所以"适配"只需要把画布框准 + 记住参数：
+
+1. 进你的服 → **Scan canvas**（不行就 **TL/BR** 手框）→ 蓝色框套住画布。
+2. 调 `grid` / `mode` / `delay` / `thr`，点 **Plan** 看格子数是否合理，先小网格试画一块。
+3. 满意后点 **Save profile** —— 参数会按 `PlaceId` 存进 `image_canvas_drawer/config.json`，下次进同一个服自动套用。
+4. 想让脚本内置你这套预设（换电脑、换人也能直接用）：点 **Copy profile**，把剪贴板里的 JSON 贴出来即可，里面就是 `placeId / rect / grid / mode / palette` 等全部参数，直接写成 `cfg.profiles[placeId]`。
+
+面板底部会显示当前服务器名和 `PlaceId`，日志里也会打印，方便确认存储键是否正确。
+
+特殊协议（不是靠鼠标点、而是要点某个 UI 按钮/换工具）也可以适配：把游戏里"落笔"的坐标记录进 `cfg.palette`（每个颜色一个屏幕坐标），脚本会在对应 run 前自动点一下。
 
 ## 配置参考
 
@@ -133,6 +149,7 @@ App.cfg.backend   = "auto"     -- auto | cursor | vim | relative
 App.cfg.holdDelay = 0          -- 按下与抬起之间等待（某些游戏需要）
 App.cfg.passes    = 1          -- 整幅重复几遍（颜色不够深时）
 App.cfg.proxy     = true       -- 非 PNG 走 weserv 转 PNG
+App.cfg.profiles  = {}         -- 按 PlaceId 存的预设，Save profile 自动写入
 
 App.setRect({ x0 = 120, y0 = 90, x1 = 760, y1 = 540 })  -- 也可以手动给矩形
 App.loadImage(App.cfg.image)
@@ -183,6 +200,8 @@ App.start()
 - **mapper** 把"第几列第几行"换算成屏幕像素（含旋转/翻转/内缩），所以同一份规划可以任意变换取向。
 - **输入后端**：优先 `mousemoveabs` + `mouse1down/up`（真鼠标，ClickDetector、`mouse.Hit` 都吃）；没有就退 `VirtualInputManager:SendMouseButtonEvent`（坐标随事件走，命中测试照样过）；再退 `mousemoverel` + `mouse1click`。
 - **不碰游戏的 Remote**，所以不需要为每个游戏改协议。
+- **画布发现器**（`src/scout.lua`）对全图零件打分：扁平度、可见面面积、名字关键词（canvas/paint/draw/画板…）、是否挂 `SurfaceGui`/`Decal`/`Texture`、是否正对镜头、是否锚定；只有能投影到屏幕上的才进候选。
+- **按 PlaceId 记忆**：`Save profile` 存一份，`applyProfile` 在进服时自动套用，`Copy profile` 导出 JSON 便于做成内置预设。
 
 ---
 
@@ -228,14 +247,6 @@ tools/luatest/  fengari（JS 里的 Lua VM）运行器，用来在 CI 里跑这�
 ```bash
 python3 build.py          # 重新打包
 tests/run_tests.sh        # 语法 + 15 个 PNG 用例 + 图像数学 + 端到端
-```
-
-CI：`ci/tests.yml.example` 是现成的 GitHub Actions 配置，需要带 `workflow` 权限的 token 才能提交到 `.github/workflows/`，否则先放 `ci/` 下。
-
-推送到 GitHub（建仓 + 推 main，token 只在本地用）：
-
-```bash
-GH_TOKEN=<你的 token> GH_OWNER=<你的用户名> ./scripts/push_to_github.sh
 ```
 
 端到端测试会用一个 Roblox mock：装上 `game` / `Instance` / `VirtualInputManager` / `UserInputService` 等，

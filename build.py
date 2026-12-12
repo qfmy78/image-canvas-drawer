@@ -10,6 +10,7 @@ MODULES = [
     ("Image", "image.lua"),
     ("Exec", "exec.lua"),
     ("Canvas", "canvas.lua"),
+    ("Scout", "scout.lua"),
     ("Input", "input.lua"),
     ("Loader", "loader.lua"),
     ("Drawer", "drawer.lua"),

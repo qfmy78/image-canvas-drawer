@@ -1266,6 +1266,231 @@ end
 return Canvas
 end)()
 
+-- ===== src/scout.lua =====
+local Scout = (function()
+--[[
+	scout.lua — find the drawing surface in an unknown place.
+
+	Instead of guessing a part name, walk the workspace, score everything that
+	looks like a canvas (flat, large, canvas-ish name, SurfaceGui/Decal/Texture,
+	facing the camera) and hand back the ones that can be projected to screen.
+]]
+
+local Scout = {}
+
+local KEYWORDS = {
+	"canvas", "draw", "drawing", "paint", "painting", "art", "board", "sketch",
+	"paper", "whiteboard", "easel", "poster", "billboard", "sign", "pixel",
+	"画", "画板", "画布", "涂鸦",
+}
+
+local function dimension(part)
+	local s = part.Size
+	local t = { s.X, s.Y, s.Z }
+	table.sort(t, function(a, b)
+		return a > b
+	end)
+	return t[1], t[2], t[3]
+end
+
+local function nameScore(name)
+	local lower = tostring(name):lower()
+	for _, kw in ipairs(KEYWORDS) do
+		if lower:find(kw, 1, true) then
+			return 25
+		end
+	end
+	return 0
+end
+
+local function surfaceScore(part)
+	local ok, has = pcall(function()
+		for _, child in ipairs(part:GetChildren()) do
+			local c = child.ClassName
+			if c == "SurfaceGui" or c == "Decal" or c == "Texture" or c == "SurfaceAppearance" then
+				return true
+			end
+		end
+		return false
+	end)
+	return ok and has
+end
+
+local function facingScore(part, camPos, normalAxis)
+	local ok, face, dot = pcall(function()
+		local toCam = camPos - part.Position
+		local localDir = part.CFrame:VectorToObjectSpace(toCam)
+		local v
+		if normalAxis == "X" then
+			v = localDir.X
+		elseif normalAxis == "Y" then
+			v = localDir.Y
+		else
+			v = localDir.Z
+		end
+		local len = toCam.Magnitude
+		if len < 1e-3 then
+			return 0
+		end
+		return math.abs(v) / len
+	end)
+	if not ok or not face then
+		return 0
+	end
+	return face
+end
+
+-- Returns score, reasons[], and the axis the camera is looking at.
+function Scout.scorePart(part, camPos)
+	local score, why = 0, {}
+	local d1, d2, d3 = dimension(part)
+	if d1 <= 0 then
+		return 0, why, "Z"
+	end
+	local flatness = d3 / d1
+	if flatness <= 0.15 then
+		score = score + 40
+		why[#why + 1] = "very flat"
+	elseif flatness <= 0.35 then
+		score = score + 25
+		why[#why + 1] = "flat"
+	end
+	local area = d1 * d2
+	local areaScore = math.min(25, area / 250)
+	score = score + areaScore
+	if area >= 50 then
+		why[#why + 1] = string.format("area %.0f", area)
+	end
+	local kw = nameScore(part.Name)
+	if kw > 0 then
+		score = score + kw
+		why[#why + 1] = "name"
+	end
+	if surfaceScore(part) then
+		score = score + 15
+		why[#why + 1] = "surface gui"
+	end
+	-- which face points at the camera
+	local localDir
+	local okDir = pcall(function()
+		localDir = part.CFrame:VectorToObjectSpace(camPos - part.Position)
+	end)
+	local normalAxis = "Z"
+	if okDir and localDir then
+		local ax, ay, az = math.abs(localDir.X), math.abs(localDir.Y), math.abs(localDir.Z)
+		if ax >= ay and ax >= az then
+			normalAxis = "X"
+		elseif ay >= az then
+			normalAxis = "Y"
+		end
+	end
+	local face = facingScore(part, camPos, normalAxis)
+	if face > 0.6 then
+		score = score + 20
+		why[#why + 1] = "faces camera"
+	elseif face > 0.3 then
+		score = score + 10
+		why[#why + 1] = "angled"
+	end
+	if part.Anchored then
+		score = score + 5
+	end
+	if part.Transparency and part.Transparency >= 0.95 then
+		score = score - 40
+		why[#why + 1] = "invisible"
+	end
+	if part.Size.Magnitude < 2 then
+		score = score - 30
+		why[#why + 1] = "tiny"
+	end
+	return score, why, normalAxis
+end
+
+local function isOwnCharacter(part, character)
+	if not character then
+		return false
+	end
+	local node = part
+	for _ = 1, 6 do
+		if node == nil then
+			return false
+		end
+		if node == character then
+			return true
+		end
+		node = node.Parent
+	end
+	return false
+end
+
+--[[
+	Scout.candidates(opts) -> list of
+	  { part, rect, meta, score, label }
+	sorted by score, best first. Only parts that project to the screen survive.
+]]
+function Scout.candidates(opts)
+	opts = opts or {}
+	local cam = workspace.CurrentCamera
+	if not cam then
+		return {}, "no camera"
+	end
+	local camPos = cam.CFrame.Position
+	local character = nil
+	pcall(function()
+		local players = game:GetService("Players")
+		if players.LocalPlayer then
+			character = players.LocalPlayer.Character
+		end
+	end)
+
+	local limit = opts.limit or 5000
+	local minScore = opts.minScore or 35
+	local parts = {}
+	local ok = pcall(function()
+		for _, obj in ipairs(workspace:GetDescendants()) do
+			if #parts >= limit then
+				break
+			end
+			if obj:IsA("BasePart") and not isOwnCharacter(obj, character) then
+				parts[#parts + 1] = obj
+			end
+		end
+	end)
+	if not ok then
+		return {}, "workspace scan failed"
+	end
+
+	local scored = {}
+	for _, part in ipairs(parts) do
+		local score, why, axis = Scout.scorePart(part, camPos)
+		if score >= minScore then
+			scored[#scored + 1] = { part = part, score = score, why = why, axis = axis }
+		end
+	end
+	table.sort(scored, function(a, b)
+		return a.score > b.score
+	end)
+
+	local list = {}
+	for _, entry in ipairs(scored) do
+		local okRect, rect, meta = pcall(Canvas.rectFromPart, entry.part)
+		if okRect and rect then
+			local s = entry.part.Size
+			list[#list + 1] = {
+				part = entry.part,
+				rect = rect,
+				meta = meta,
+				score = entry.score,
+				label = string.format("%s  %.0fx%.0fx%.0f  score %.0f", tostring(entry.part.Name), s.X, s.Y, s.Z, entry.score),
+			}
+		end
+	end
+	return list, nil
+end
+
+return Scout
+end)()
+
 -- ===== src/input.lua =====
 local Input = (function()
 --[[
@@ -2144,6 +2369,27 @@ function Gui.mount(app)
 		app.pickCorner("br")
 	end)
 
+	-- canvas scouting ---------------------------------------------------------
+	local scanRow = row(30)
+	button(scanRow, "Scan canvas", UDim2.fromOffset(96, 26), UDim2.fromOffset(0, 2), COL.accent, function()
+		app.scanCanvas()
+	end)
+	button(scanRow, "Next", UDim2.fromOffset(56, 26), UDim2.fromOffset(102, 2), COL.panel, function()
+		app.nextCandidate()
+	end)
+	app.candLabel = label(scanRow, "auto-find the drawing surface", UDim2.new(1, -168, 1, 0), UDim2.fromOffset(166, 6), COL.dim)
+
+	local profileRow = row(30)
+	button(profileRow, "Save profile", UDim2.fromOffset(96, 26), UDim2.fromOffset(0, 2), COL.panel, function()
+		app.saveProfile()
+	end)
+	button(profileRow, "Copy profile", UDim2.fromOffset(96, 26), UDim2.fromOffset(102, 2), COL.panel, function()
+		app.copyProfile()
+	end)
+	local placeId, placeName = app.serverInfo()
+	app.placeLabel = label(profileRow, string.format("%s [%s]", tostring(placeName), tostring(placeId)),
+		UDim2.new(1, -208, 1, 0), UDim2.fromOffset(204, 6), COL.dim)
+
 	-- grid / style ------------------------------------------------------------
 	local gridRow = row(30)
 	label(gridRow, "Grid", UDim2.fromOffset(34, 26), UDim2.fromOffset(0, 6), COL.dim)
@@ -2379,6 +2625,7 @@ local DEFAULTS = {
 	palette = nil,
 	autoload = false,
 	previewLimit = 400,
+	profiles = {},
 }
 
 local CONFIG_PATH = "image_canvas_drawer/config.json"
@@ -2453,7 +2700,7 @@ function App.loadConfig()
 	end)
 	if ok and type(decoded) == "table" then
 		for k, v in pairs(decoded) do
-			if DEFAULTS[k] ~= nil or k == "palette" then
+			if DEFAULTS[k] ~= nil or k == "palette" or k == "profiles" then
 				App.cfg[k] = v
 			end
 		end
@@ -2621,6 +2868,142 @@ function App.autoDetect()
 	App.log("auto-detected " .. part:GetFullName(), COL.good)
 end
 
+local PROFILE_FIELDS = {
+	"partName", "gridW", "gridH", "gridLocked", "spacing", "mode", "stepDelay",
+	"strokeDelay", "lineSteps", "threshold", "invert", "edges", "dither", "solid",
+	"rotate", "flipX", "flipY", "inset", "backend", "holdDelay", "clicksPerCell",
+	"passes", "palette",
+}
+
+function App.serverInfo()
+	local placeId, placeName = 0, "?"
+	pcall(function()
+		placeId = game.PlaceId
+		placeName = game.Name
+	end)
+	return placeId, placeName
+end
+
+function App.placeKey()
+	local placeId = App.serverInfo()
+	return tostring(placeId)
+end
+
+-- Tuning remembered per place: applied automatically next time you join it.
+function App.applyProfile(silent)
+	local key = App.placeKey()
+	local profile = App.cfg.profiles and App.cfg.profiles[key]
+	if type(profile) ~= "table" then
+		if not silent then
+			App.setStatus("no saved profile for this place — tune it, then Save profile", COL.dim)
+		end
+		return false
+	end
+	for _, field in ipairs(PROFILE_FIELDS) do
+		if profile[field] ~= nil then
+			App.cfg[field] = profile[field]
+		end
+	end
+	if type(profile.rect) == "table" then
+		App.rect = profile.rect
+	end
+	if App.gridWField then
+		App.gridWField.Text = tostring(App.cfg.gridW or 0)
+		App.gridHField.Text = tostring(App.cfg.gridH or 0)
+	end
+	if App.rect then
+		App.overlay()
+		App.refreshMapper()
+	end
+	local _, placeName = App.serverInfo()
+	App.log(string.format("profile for %s [%s] applied", tostring(placeName), key), COL.good)
+	if not silent then
+		App.setStatus("profile applied for this place", COL.good)
+	end
+	return true
+end
+
+function App.currentProfile()
+	local profile = { savedAt = os.time() }
+	for _, field in ipairs(PROFILE_FIELDS) do
+		profile[field] = App.cfg[field]
+	end
+	if App.rect then
+		profile.rect = { x0 = App.rect.x0, y0 = App.rect.y0, x1 = App.rect.x1, y1 = App.rect.y1 }
+	end
+	local placeId, placeName = App.serverInfo()
+	profile.placeId = placeId
+	profile.placeName = placeName
+	if App.plan then
+		profile.grid = { App.plan.gw, App.plan.gh }
+	end
+	return profile
+end
+
+function App.saveProfile()
+	App.cfg.profiles = App.cfg.profiles or {}
+	local key = App.placeKey()
+	App.cfg.profiles[key] = App.currentProfile()
+	App.saveConfig()
+	local _, placeName = App.serverInfo()
+	App.log("profile saved for " .. tostring(placeName) .. " [" .. key .. "]", COL.good)
+	App.setStatus("profile saved for this place", COL.good)
+end
+
+function App.copyProfile()
+	local json = JSON()
+	if not json then
+		App.setStatus("HttpService unavailable", COL.bad)
+		return
+	end
+	local okEnc, encoded = pcall(function()
+		return json:JSONEncode(App.currentProfile())
+	end)
+	if not okEnc then
+		App.setStatus("encode failed: " .. tostring(encoded), COL.bad)
+		return
+	end
+	local copied = Exec.copy(encoded)
+	App.log("profile JSON: " .. encoded, COL.dim)
+	App.setStatus(copied and "profile copied to clipboard" or "clipboard unavailable — JSON printed to the log", COL.good)
+end
+
+function App.scanCanvas()
+	local list = Scout.candidates({ limit = 6000 })
+	App._candidates = list
+	App._candIdx = 0
+	if not list or #list == 0 then
+		App.setStatus("no canvas-like part found — use TL/BR to frame it by hand", COL.bad)
+		App.log("scan: no candidates", COL.bad)
+		if App.candLabel then
+			App.candLabel.Text = "0 candidates — use TL/BR"
+		end
+		return
+	end
+	App.log(string.format("scan found %d candidate(s)", #list), COL.good)
+	App.nextCandidate()
+end
+
+function App.nextCandidate()
+	if not App._candidates or #App._candidates == 0 then
+		App.scanCanvas()
+		return
+	end
+	App._candIdx = ((App._candIdx or 0) % #App._candidates) + 1
+	local candidate = App._candidates[App._candIdx]
+	App.cfg.partName = tostring(candidate.part.Name)
+	if App.partField then
+		App.partField.Text = App.cfg.partName
+	end
+	App.setRect(candidate.rect, candidate.meta)
+	App.applySpacing()
+	App.log(string.format("candidate %d/%d: %s", App._candIdx, #App._candidates, candidate.label), COL.dim)
+	App.setStatus(string.format("canvas: %s (%d/%d)", candidate.part.Name, App._candIdx, #App._candidates), COL.good)
+	if App.candLabel then
+		App.candLabel.Text = string.format("%d/%d  %s", App._candIdx, #App._candidates, tostring(candidate.part.Name))
+	end
+end
+
 function App.pickCorner(which)
 	App.picking = which
 	App.setStatus("click the " .. (which == "tl" and "top-left" or "bottom-right") .. " corner of the canvas", COL.accent)
@@ -2758,6 +3141,9 @@ local function bootstrap()
 		if type(genv) == "function" then
 			genv().ImageCanvasDrawer = App
 		end
+		local placeId, placeName = App.serverInfo()
+		App.log(string.format("server: %s [%s]", tostring(placeName), tostring(placeId)), COL.dim)
+		App.applyProfile(true)
 		App.log("RightShift hide/show · P pause · V stop", COL.dim)
 		if App.cfg.autoload and App.cfg.image ~= "" then
 			App.loadImage(App.cfg.image)

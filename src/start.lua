@@ -47,6 +47,7 @@ local DEFAULTS = {
 	palette = nil,
 	autoload = false,
 	previewLimit = 400,
+	profiles = {},
 }
 
 local CONFIG_PATH = "image_canvas_drawer/config.json"
@@ -121,7 +122,7 @@ function App.loadConfig()
 	end)
 	if ok and type(decoded) == "table" then
 		for k, v in pairs(decoded) do
-			if DEFAULTS[k] ~= nil or k == "palette" then
+			if DEFAULTS[k] ~= nil or k == "palette" or k == "profiles" then
 				App.cfg[k] = v
 			end
 		end
@@ -289,6 +290,142 @@ function App.autoDetect()
 	App.log("auto-detected " .. part:GetFullName(), COL.good)
 end
 
+local PROFILE_FIELDS = {
+	"partName", "gridW", "gridH", "gridLocked", "spacing", "mode", "stepDelay",
+	"strokeDelay", "lineSteps", "threshold", "invert", "edges", "dither", "solid",
+	"rotate", "flipX", "flipY", "inset", "backend", "holdDelay", "clicksPerCell",
+	"passes", "palette",
+}
+
+function App.serverInfo()
+	local placeId, placeName = 0, "?"
+	pcall(function()
+		placeId = game.PlaceId
+		placeName = game.Name
+	end)
+	return placeId, placeName
+end
+
+function App.placeKey()
+	local placeId = App.serverInfo()
+	return tostring(placeId)
+end
+
+-- Tuning remembered per place: applied automatically next time you join it.
+function App.applyProfile(silent)
+	local key = App.placeKey()
+	local profile = App.cfg.profiles and App.cfg.profiles[key]
+	if type(profile) ~= "table" then
+		if not silent then
+			App.setStatus("no saved profile for this place — tune it, then Save profile", COL.dim)
+		end
+		return false
+	end
+	for _, field in ipairs(PROFILE_FIELDS) do
+		if profile[field] ~= nil then
+			App.cfg[field] = profile[field]
+		end
+	end
+	if type(profile.rect) == "table" then
+		App.rect = profile.rect
+	end
+	if App.gridWField then
+		App.gridWField.Text = tostring(App.cfg.gridW or 0)
+		App.gridHField.Text = tostring(App.cfg.gridH or 0)
+	end
+	if App.rect then
+		App.overlay()
+		App.refreshMapper()
+	end
+	local _, placeName = App.serverInfo()
+	App.log(string.format("profile for %s [%s] applied", tostring(placeName), key), COL.good)
+	if not silent then
+		App.setStatus("profile applied for this place", COL.good)
+	end
+	return true
+end
+
+function App.currentProfile()
+	local profile = { savedAt = os.time() }
+	for _, field in ipairs(PROFILE_FIELDS) do
+		profile[field] = App.cfg[field]
+	end
+	if App.rect then
+		profile.rect = { x0 = App.rect.x0, y0 = App.rect.y0, x1 = App.rect.x1, y1 = App.rect.y1 }
+	end
+	local placeId, placeName = App.serverInfo()
+	profile.placeId = placeId
+	profile.placeName = placeName
+	if App.plan then
+		profile.grid = { App.plan.gw, App.plan.gh }
+	end
+	return profile
+end
+
+function App.saveProfile()
+	App.cfg.profiles = App.cfg.profiles or {}
+	local key = App.placeKey()
+	App.cfg.profiles[key] = App.currentProfile()
+	App.saveConfig()
+	local _, placeName = App.serverInfo()
+	App.log("profile saved for " .. tostring(placeName) .. " [" .. key .. "]", COL.good)
+	App.setStatus("profile saved for this place", COL.good)
+end
+
+function App.copyProfile()
+	local json = JSON()
+	if not json then
+		App.setStatus("HttpService unavailable", COL.bad)
+		return
+	end
+	local okEnc, encoded = pcall(function()
+		return json:JSONEncode(App.currentProfile())
+	end)
+	if not okEnc then
+		App.setStatus("encode failed: " .. tostring(encoded), COL.bad)
+		return
+	end
+	local copied = Exec.copy(encoded)
+	App.log("profile JSON: " .. encoded, COL.dim)
+	App.setStatus(copied and "profile copied to clipboard" or "clipboard unavailable — JSON printed to the log", COL.good)
+end
+
+function App.scanCanvas()
+	local list = Scout.candidates({ limit = 6000 })
+	App._candidates = list
+	App._candIdx = 0
+	if not list or #list == 0 then
+		App.setStatus("no canvas-like part found — use TL/BR to frame it by hand", COL.bad)
+		App.log("scan: no candidates", COL.bad)
+		if App.candLabel then
+			App.candLabel.Text = "0 candidates — use TL/BR"
+		end
+		return
+	end
+	App.log(string.format("scan found %d candidate(s)", #list), COL.good)
+	App.nextCandidate()
+end
+
+function App.nextCandidate()
+	if not App._candidates or #App._candidates == 0 then
+		App.scanCanvas()
+		return
+	end
+	App._candIdx = ((App._candIdx or 0) % #App._candidates) + 1
+	local candidate = App._candidates[App._candIdx]
+	App.cfg.partName = tostring(candidate.part.Name)
+	if App.partField then
+		App.partField.Text = App.cfg.partName
+	end
+	App.setRect(candidate.rect, candidate.meta)
+	App.applySpacing()
+	App.log(string.format("candidate %d/%d: %s", App._candIdx, #App._candidates, candidate.label), COL.dim)
+	App.setStatus(string.format("canvas: %s (%d/%d)", candidate.part.Name, App._candIdx, #App._candidates), COL.good)
+	if App.candLabel then
+		App.candLabel.Text = string.format("%d/%d  %s", App._candIdx, #App._candidates, tostring(candidate.part.Name))
+	end
+end
+
 function App.pickCorner(which)
 	App.picking = which
 	App.setStatus("click the " .. (which == "tl" and "top-left" or "bottom-right") .. " corner of the canvas", COL.accent)
@@ -426,6 +563,9 @@ local function bootstrap()
 		if type(genv) == "function" then
 			genv().ImageCanvasDrawer = App
 		end
+		local placeId, placeName = App.serverInfo()
+		App.log(string.format("server: %s [%s]", tostring(placeName), tostring(placeId)), COL.dim)
+		App.applyProfile(true)
 		App.log("RightShift hide/show · P pause · V stop", COL.dim)
 		if App.cfg.autoload and App.cfg.image ~= "" then
 			App.loadImage(App.cfg.image)

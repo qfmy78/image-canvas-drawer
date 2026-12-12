@@ -253,6 +253,71 @@ check("V hotkey handled without error", drawerStopped)
 local okBad = pcall(App.loadImage, "https://example.com/missing.png")
 check("missing image does not throw", okBad)
 
+
+-- 12. canvas scouting ------------------------------------------------------
+local SurfaceGui = M.newInstance("SurfaceGui")
+SurfaceGui.Parent = nil
+local board = M.newInstance("Part")
+board.Name = "PaintBoard"
+board.Size = Vector3.new(30, 0.4, 20)
+board.CFrame = CFrame.new(0, 0, 5)
+board.Position = board.CFrame.Position
+board.Anchored = true
+board.Parent = workspace
+local guiChild = M.newInstance("SurfaceGui")
+guiChild.Parent = board
+
+App._candidates, App._candIdx = nil, nil
+App.scanCanvas()
+check("scan finds the board first", App.cfg.partName == "PaintBoard", tostring(App.cfg.partName))
+check("scan lists several candidates", App._candidates and #App._candidates >= 1, App._candidates and #App._candidates)
+check("scan sets a rect", App.rect ~= nil)
+local firstCand = App._candidates and App._candidates[1]
+check("candidate carries a rect", firstCand ~= nil and firstCand.rect ~= nil)
+App.nextCandidate()
+check("next cycles to another candidate", App.cfg.partName ~= nil and #App._candidates > 1,
+	App.cfg.partName .. " of " .. tostring(App._candidates and #App._candidates))
+
+-- 13. per-place profile round trip ----------------------------------------
+App.cfg.gridW, App.cfg.gridH = 33, 21
+App.cfg.mode = "lines"
+App.cfg.threshold = 0.42
+App.setRect({ x0 = 150, y0 = 100, x1 = 650, y1 = 450 })
+App.saveProfile()
+local key = App.placeKey()
+check("profile stored under place id", App.cfg.profiles[key] ~= nil, key)
+check("profile keeps the tuning", App.cfg.profiles[key].gridW == 33 and App.cfg.profiles[key].mode == "lines",
+	App.cfg.profiles[key] and App.cfg.profiles[key].gridW)
+
+App.cfg.gridW, App.cfg.gridH = 5, 5
+App.cfg.mode = "dots"
+App.rect = nil
+local applied = App.applyProfile()
+check("profile re-applies", applied == true)
+check("profile restores grid", App.cfg.gridW == 33 and App.cfg.gridH == 21, App.cfg.gridW .. "x" .. App.cfg.gridH)
+check("profile restores rect", App.rect ~= nil and App.rect.x0 == 150, App.rect and App.rect.x0)
+
+App.copyProfile()
+check("copyProfile fills the clipboard", type(st.clipboard) == "string" and st.clipboard:find("placeId", 1, true) ~= nil,
+	type(st.clipboard))
+
+-- 14. drawing still works with the scanned canvas --------------------------
+App.cfg.mode = "dots"
+App.cfg.palette = nil
+App.cfg.gridLocked = true
+App.cfg.gridW, App.cfg.gridH = 24, 18
+local scanPlan = App.makePlan()
+resetInput()
+App.start()
+local scanClicks = 0
+for _, c in ipairs(st.clicks) do
+	if c.down then
+		scanClicks = scanClicks + 1
+	end
+end
+check("draws on the scanned canvas", scanPlan ~= nil and scanClicks == scanPlan.ink,
+	scanClicks .. " vs " .. tostring(scanPlan and scanPlan.ink))
+
 print(string.format("\n%d passed, %d failed", pass, fail))
 if fail > 0 then
 	error("e2e tests failed")

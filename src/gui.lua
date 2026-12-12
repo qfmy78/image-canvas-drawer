@@ -245,6 +245,27 @@ function Gui.mount(app)
 		app.pickCorner("br")
 	end)
 
+	-- canvas scouting ---------------------------------------------------------
+	local scanRow = row(30)
+	button(scanRow, "Scan canvas", UDim2.fromOffset(96, 26), UDim2.fromOffset(0, 2), COL.accent, function()
+		app.scanCanvas()
+	end)
+	button(scanRow, "Next", UDim2.fromOffset(56, 26), UDim2.fromOffset(102, 2), COL.panel, function()
+		app.nextCandidate()
+	end)
+	app.candLabel = label(scanRow, "auto-find the drawing surface", UDim2.new(1, -168, 1, 0), UDim2.fromOffset(166, 6), COL.dim)
+
+	local profileRow = row(30)
+	button(profileRow, "Save profile", UDim2.fromOffset(96, 26), UDim2.fromOffset(0, 2), COL.panel, function()
+		app.saveProfile()
+	end)
+	button(profileRow, "Copy profile", UDim2.fromOffset(96, 26), UDim2.fromOffset(102, 2), COL.panel, function()
+		app.copyProfile()
+	end)
+	local placeId, placeName = app.serverInfo()
+	app.placeLabel = label(profileRow, string.format("%s [%s]", tostring(placeName), tostring(placeId)),
+		UDim2.new(1, -208, 1, 0), UDim2.fromOffset(204, 6), COL.dim)
+
 	-- grid / style ------------------------------------------------------------
 	local gridRow = row(30)
 	label(gridRow, "Grid", UDim2.fromOffset(34, 26), UDim2.fromOffset(0, 6), COL.dim)

@@ -149,8 +149,25 @@ function methods:FindFirstChildOfClass(class)
 	end
 	return nil
 end
+function methods:GetChildren()
+	local out = {}
+	local kids = rawget(self, "__children")
+	for _, child in pairs(kids or {}) do
+		out[#out + 1] = child
+	end
+	return out
+end
+
 function methods:GetDescendants()
-	return {}
+	local out = {}
+	local function walk(node)
+		for _, child in pairs(rawget(node, "__children") or {}) do
+			out[#out + 1] = child
+			walk(child)
+		end
+	end
+	walk(self)
+	return out
 end
 local ANCESTORS = {
 	Part = { BasePart = true, PVInstance = true },
@@ -183,8 +200,12 @@ function methods:Clone()
 	return nil
 end
 
+local instances = 0
+
 local function newInstance(class)
+	instances = instances + 1
 	local obj = { ClassName = class, Name = class }
+	rawset(obj, "__uid", instances)
 	local signals = {}
 	setmetatable(obj, {
 		__index = function(t, k)
@@ -350,8 +371,58 @@ function M.install()
 			return string.format("%%%02X", c:byte())
 		end))
 	end
-	httpService.JSONEncode = function(_, t)
-		return "{}"
+	httpService.JSONEncode = function(_, value)
+		local function enc(v, depth)
+			depth = depth or 0
+			local t = type(v)
+			if t == "nil" then
+				return "null"
+			elseif t == "boolean" then
+				return tostring(v)
+			elseif t == "number" then
+				if v ~= v or v == math.huge or v == -math.huge then
+					return "null"
+				end
+				if math.floor(v) == v then
+					return string.format("%d", v)
+				end
+				return string.format("%.6f", v)
+			elseif t == "string" then
+				return '"' .. v:gsub('[%c"\\]', function(c)
+					if c == '"' then
+						return '\\"'
+					elseif c == "\\" then
+						return "\\\\"
+					end
+					return string.format("\\u%04x", c:byte())
+				end) .. '"'
+			elseif t == "table" then
+				local isArray = true
+				local count = 0
+				for k in pairs(v) do
+					count = count + 1
+					if type(k) ~= "number" or k ~= math.floor(k) or k < 1 then
+						isArray = false
+					end
+				end
+				if count == 0 then
+					return "{}"
+				end
+				local out = {}
+				if isArray then
+					for i = 1, count do
+						out[#out + 1] = enc(v[i], depth + 1)
+					end
+					return "[" .. table.concat(out, ",") .. "]"
+				end
+				for k, val in pairs(v) do
+					out[#out + 1] = '"' .. tostring(k) .. '":' .. enc(val, depth + 1)
+				end
+				return "{" .. table.concat(out, ",") .. "}"
+			end
+			return "null"
+		end
+		return enc(value)
 	end
 	httpService.JSONDecode = function(_, s)
 		return {}
@@ -419,6 +490,10 @@ function M.install()
 	}
 
 	_G.game = {
+		PlaceId = 1234567890,
+		Name = "Mock Drawing Place",
+		PlaceVersion = 1,
+		JobId = "mock-job",
 		GetService = function(_, name)
 			local svc = services[name]
 			if not svc then
