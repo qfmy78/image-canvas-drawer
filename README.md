@@ -230,6 +230,12 @@ python3 build.py          # 重新打包
 tests/run_tests.sh        # 语法 + 15 个 PNG 用例 + 图像数学 + 端到端
 ```
 
+推送到 GitHub（建仓 + 推 main，token 只在本地用）：
+
+```bash
+GH_TOKEN=<你的 token> GH_OWNER=<你的用户名> ./scripts/push_to_github.sh
+```
+
 端到端测试会用一个 Roblox mock：装上 `game` / `Instance` / `VirtualInputManager` / `UserInputService` 等，
 真正跑一遍"载入图片 → 规划 → 逐格点击"，然后核对每一次点击落在哪个格子、有没有漏画或重复。
 
