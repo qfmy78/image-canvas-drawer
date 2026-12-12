@@ -684,9 +684,18 @@ end
 local function gridDims(img, opts)
 	local gw = opts.gridW
 	local gh = opts.gridH
+	if gw == 0 then
+		gw = nil
+	end
+	if gh == 0 then
+		gh = nil
+	end
 	if not gw and not gh then
-		gw = min(img.w, 64)
-		gh = min(img.h, 64)
+		-- default: keep the longest side at 64 dots, keep the aspect ratio
+		local biggest = max(img.w, img.h)
+		local scale = min(1, 64 / biggest)
+		gw = max(1, floor(img.w * scale + 0.5))
+		gh = max(1, floor(img.h * scale + 0.5))
 	end
 	if gw and not gh then
 		if opts.fit == "contain" or opts.fit == nil then
