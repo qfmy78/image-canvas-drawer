@@ -343,10 +343,10 @@ function Gui.mount(app)
 
 	-- 操作 --------------------------------------------------------------------
 	local actionRow = row(34)
-	app.startBtn = button(actionRow, "开始绘制", UDim2.fromOffset(132, 30), UDim2.fromOffset(0, 2), COL.good, function()
+	app.startBtn = button(actionRow, "开始绘制", UDim2.fromOffset(112, 30), UDim2.fromOffset(0, 2), COL.good, function()
 		app.start()
 	end)
-	app.pauseBtn = button(actionRow, "暂停", UDim2.fromOffset(76, 30), UDim2.fromOffset(138, 2), COL.panel, function()
+	app.pauseBtn = button(actionRow, "暂停", UDim2.fromOffset(64, 30), UDim2.fromOffset(118, 2), COL.panel, function()
 		if Drawer.state.paused then
 			Drawer.resume()
 			app.pauseBtn.Text = "暂停"
@@ -355,11 +355,14 @@ function Gui.mount(app)
 			app.pauseBtn.Text = "继续"
 		end
 	end)
-	app.stopBtn = button(actionRow, "停止", UDim2.fromOffset(70, 30), UDim2.fromOffset(220, 2), Color3.fromRGB(52, 34, 38), function()
+	app.stopBtn = button(actionRow, "停止", UDim2.fromOffset(56, 30), UDim2.fromOffset(188, 2), Color3.fromRGB(52, 34, 38), function()
 		Drawer.stop()
 		app.pauseBtn.Text = "暂停"
 	end)
-	button(actionRow, "隐藏", UDim2.fromOffset(56, 30), UDim2.fromOffset(296, 2), COL.panel, function()
+	button(actionRow, "测试点击", UDim2.fromOffset(56, 30), UDim2.fromOffset(250, 2), COL.panel, function()
+		app.testClick()
+	end)
+	button(actionRow, "隐藏", UDim2.fromOffset(52, 30), UDim2.fromOffset(312, 2), COL.panel, function()
 		gui.Enabled = false
 	end)
 

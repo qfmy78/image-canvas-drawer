@@ -104,6 +104,57 @@ local function playerGuiRoot()
 	return plr:FindFirstChildOfClass("PlayerGui")
 end
 
+function Canvas.viewportSize()
+	local cam = workspace.CurrentCamera
+	if cam and cam.ViewportSize then
+		return cam.ViewportSize.X, cam.ViewportSize.Y
+	end
+	return 1920, 1080
+end
+
+function Canvas.guiInsetY()
+	local ok, inset = pcall(function()
+		return game:GetService("GuiService"):GetGuiInset()
+	end)
+	if ok and inset and inset.Y then
+		return inset.Y
+	end
+	return 36
+end
+
+-- Rects for ScreenGui-based canvases (mobile drawing apps draw into a Frame,
+-- not into a part). AbsolutePosition is relative to the GUI inset, while mouse
+-- injection works in viewport pixels, so the top bar height is added back.
+function Canvas.rectFromGui(obj)
+	local ok, pos = pcall(function()
+		return obj.AbsolutePosition
+	end)
+	local okSize, size = pcall(function()
+		return obj.AbsoluteSize
+	end)
+	if not ok or not okSize or size.X < 8 or size.Y < 8 then
+		return nil, "no absolute size"
+	end
+	local offsetY = 0
+	local node = obj
+	for _ = 1, 8 do
+		node = node.Parent
+		if not node then
+			break
+		end
+		if node:IsA("ScreenGui") or node.ClassName == "ScreenGui" then
+			offsetY = node.IgnoreGuiInset and 0 or Canvas.guiInsetY()
+			break
+		end
+	end
+	return {
+		x0 = pos.X,
+		y0 = pos.Y + offsetY,
+		x1 = pos.X + size.X,
+		y1 = pos.Y + size.Y + offsetY,
+	}, nil
+end
+
 function Canvas.mouseLocation()
 	local uis = game:GetService("UserInputService")
 	local ok, pos = pcall(function()

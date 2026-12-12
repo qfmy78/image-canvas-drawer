@@ -255,28 +255,108 @@ check("missing image does not throw", okBad)
 
 
 -- 12. canvas scouting ------------------------------------------------------
-local SurfaceGui = M.newInstance("SurfaceGui")
-SurfaceGui.Parent = nil
 local board = M.newInstance("Part")
 board.Name = "PaintBoard"
-board.Size = Vector3.new(30, 0.4, 20)
-board.CFrame = CFrame.new(0, 0, 5)
+board.Size = Vector3.new(6, 0.4, 4)
+board.CFrame = CFrame.new(0, 0, 0)
 board.Position = board.CFrame.Position
 board.Anchored = true
 board.Parent = workspace
-local guiChild = M.newInstance("SurfaceGui")
-guiChild.Parent = board
+local surface = M.newInstance("SurfaceGui")
+surface.Parent = board
+board.Name = "PaintBoard"
+
+-- a mobile-style GUI canvas under PlayerGui
+local screenGui = M.newInstance("ScreenGui")
+screenGui.Name = "DrawApp"
+screenGui.IgnoreGuiInset = false
+screenGui.Parent = game:GetService("Players").LocalPlayer:FindFirstChildOfClass("PlayerGui")
+local guiCanvas = M.newInstance("Frame")
+guiCanvas.Name = "DrawCanvas"
+guiCanvas.Parent = screenGui
+guiCanvas.AbsolutePosition = Vector2.new(200, 60)
+guiCanvas.AbsoluteSize = Vector2.new(500, 400)
+guiCanvas.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+guiCanvas.BackgroundTransparency = 0
+guiCanvas.Visible = true
 
 App._candidates, App._candIdx = nil, nil
 App.scanCanvas()
-check("scan finds the board first", App.cfg.partName == "PaintBoard", tostring(App.cfg.partName))
-check("scan lists several candidates", App._candidates and #App._candidates >= 1, App._candidates and #App._candidates)
-check("scan sets a rect", App.rect ~= nil)
-local firstCand = App._candidates and App._candidates[1]
-check("candidate carries a rect", firstCand ~= nil and firstCand.rect ~= nil)
-App.nextCandidate()
-check("next cycles to another candidate", App.cfg.partName ~= nil and #App._candidates > 1,
-	App.cfg.partName .. " of " .. tostring(App._candidates and #App._candidates))
+check("scan finds candidates", App._candidates ~= nil and #App._candidates > 0, App._candidates and #App._candidates)
+check("scan caps the candidate list", App._candidates ~= nil and #App._candidates <= 48, App._candidates and #App._candidates)
+
+local guiFound, guiRect = nil, nil
+local partFound = false
+for _, c in ipairs(App._candidates or {}) do
+	if c.kind == "gui" and c.object and c.object.Name == "DrawCanvas" then
+		guiFound = c
+		guiRect = c.rect
+	elseif c.kind == "part" then
+		partFound = true
+	end
+end
+check("scan finds the GUI canvas", guiFound ~= nil)
+check("scan finds the part canvas", partFound)
+if guiRect then
+	-- AbsolutePosition is inside the top-bar inset, so screen Y is +36
+	check("GUI rect matches screen pixels",
+		math.abs(guiRect.x0 - 200) < 1 and math.abs(guiRect.y0 - 96) < 1
+			and math.abs(guiRect.x1 - 700) < 1 and math.abs(guiRect.y1 - 496) < 1,
+		string.format("%.0f,%.0f-%.0f,%.0f", guiRect.x0, guiRect.y0, guiRect.x1, guiRect.y1))
+end
+
+-- cycling must be able to reach the GUI candidate
+local reachedGui = false
+for _ = 1, #App._candidates do
+	App.nextCandidate()
+	if App.cfg.partName == "DrawCanvas" then
+		reachedGui = true
+		break
+	end
+end
+check("Next cycles onto the GUI canvas", reachedGui, App.cfg.partName)
+
+-- a giant floor-ish part must not beat a screen-fitting one
+local floorPart = M.newInstance("Part")
+floorPart.Name = "Part"
+floorPart.Size = Vector3.new(200, 1, 200)
+floorPart.CFrame = CFrame.new(0, 5, -200)
+floorPart.Position = floorPart.CFrame.Position
+floorPart.Anchored = true
+floorPart.Parent = workspace
+App._candidates, App._candIdx = nil, nil
+App.scanCanvas()
+local pickedFloor = false
+for _, c in ipairs(App._candidates or {}) do
+	if c.part == floorPart then
+		pickedFloor = true
+	end
+end
+check("huge generic parts are filtered out", not pickedFloor)
+
+-- 12b. grid clamping -------------------------------------------------------
+App.setRect({ x0 = 100, y0 = 100, x1 = 600, y1 = 500 })
+App.cfg.gridLocked = false
+App.cfg.spacing = 0.5
+App.applySpacing()
+check("grid is clamped", App.cfg.gridW <= 512 and App.cfg.gridH <= 512,
+	App.cfg.gridW .. "x" .. App.cfg.gridH)
+App.cfg.spacing = 8
+App.cfg.gridLocked = true
+App.cfg.gridW, App.cfg.gridH = 40, 32
+App.makePlan()
+
+-- 12c. test clicks reach the canvas ---------------------------------------
+App.cfg.backend = "auto"
+resetInput()
+App.testClick()
+local testDowns = 0
+for _, c in ipairs(st.clicks) do
+	if c.down then
+		testDowns = testDowns + 1
+	end
+end
+check("test-click sends 5 clicks", testDowns == 5, testDowns)
 
 -- 13. per-place profile round trip ----------------------------------------
 App.cfg.gridW, App.cfg.gridH = 33, 21

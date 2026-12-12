@@ -361,6 +361,7 @@ function M.install()
 	local playerGui = newInstance("PlayerGui")
 	local player = newInstance("Player")
 	player.Name = "Tester"
+	playerGui.Parent = player
 
 	local players = newInstance("Players")
 	players.LocalPlayer = player
@@ -433,6 +434,11 @@ function M.install()
 		error("editable images disabled in the harness")
 	end
 
+	local guiService = newInstance("GuiService")
+	guiService.GetGuiInset = function()
+		return Vec2.new(0, 36), Vec2.new(0, 0)
+	end
+
 	local starterGui = newInstance("StarterGui")
 	starterGui.SetCore = function(_, name, payload)
 		if name == "SendNotification" then
@@ -449,6 +455,7 @@ function M.install()
 	local cam = newInstance("Camera")
 	cam.CFrame = CF.new(0, 0, 10)
 	cam.FieldOfView = 70
+	cam.ViewportSize = Vec2.new(st.viewport.w, st.viewport.h)
 	cam.WorldToViewportPoint = function(_, p)
 		local cs = Vec3.new(p.X - cam.CFrame.Position.X, p.Y - cam.CFrame.Position.Y, p.Z - cam.CFrame.Position.Z)
 		local depth = -cs.Z
@@ -483,6 +490,7 @@ function M.install()
 		HttpService = httpService,
 		AssetService = assetService,
 		StarterGui = starterGui,
+		GuiService = guiService,
 		CoreGui = coreGui,
 		Workspace = workspaceFolder,
 		RunService = newInstance("RunService"),

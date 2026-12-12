@@ -14,6 +14,13 @@ local KEYWORDS = {
 	"画", "画板", "画布", "涂鸦",
 }
 
+local GENERIC_NAMES = {
+	part = true, baseplate = true, terrain = true, handle = true, head = true,
+	torso = true, humanoidrootpart = true, mesh = true, model = true, block = true,
+	wedge = true, sphere = true, cylinder = true, union = true, negate = true,
+	door = true, wall = true, floor = true, roof = true, glass = true, brick = true,
+}
+
 local function dimension(part)
 	local s = part.Size
 	local t = { s.X, s.Y, s.Z }
@@ -153,13 +160,159 @@ local function isOwnCharacter(part, character)
 	return false
 end
 
+local function viewport()
+	return Canvas.viewportSize()
+end
+
+local function screenFit(rect)
+	local vw, vh = viewport()
+	local x0 = math.max(rect.x0, 0)
+	local y0 = math.max(rect.y0, 0)
+	local x1 = math.min(rect.x1, vw)
+	local y1 = math.min(rect.y1, vh)
+	if x1 <= x0 or y1 <= y0 then
+		return 0, 0
+	end
+	local area = (rect.x1 - rect.x0) * (rect.y1 - rect.y0)
+	local visible = (x1 - x0) * (y1 - y0)
+	return visible / area, visible / (vw * vh)
+end
+
+-- GUI canvases: mobile drawing games paint into a Frame/ImageLabel, so those
+-- beat any part in the workspace.
+local function inOwnGui(obj)
+	local node = obj
+	for _ = 1, 10 do
+		if not node then
+			return false
+		end
+		local name = node.Name
+		if name == "ImageCanvasDrawer" or name == "ImageCanvasDrawerRect" then
+			return true
+		end
+		node = node.Parent
+	end
+	return false
+end
+
+function Scout.scoreGui(obj)
+	local size = obj.AbsoluteSize
+	if not size or size.X < 40 or size.Y < 40 then
+		return 0
+	end
+	local vw, vh = viewport()
+	local coverage = (size.X * size.Y) / (vw * vh)
+	if coverage < 0.05 or coverage > 0.98 then
+		return 0
+	end
+	local score = 0
+	if coverage >= 0.12 then
+		score = score + 30
+	end
+	if coverage >= 0.30 then
+		score = score + 15
+	end
+	local okBg, bg = pcall(function()
+		return obj.BackgroundColor3
+	end)
+	local transparency = obj.BackgroundTransparency or 0
+	if okBg and bg and transparency < 0.2 then
+		local lum = (bg.R + bg.G + bg.B) / 3
+		if lum > 0.55 then
+			score = score + 30
+		end
+	end
+	local klass = obj.ClassName
+	if klass == "ImageLabel" or klass == "ImageButton" or klass == "ViewportFrame" then
+		score = score + 10
+	end
+	if klass == "TextButton" or klass == "TextLabel" then
+		score = score - 25
+	end
+	if nameScore(obj.Name) > 0 then
+		score = score + 20
+	end
+	local ratio = size.X / size.Y
+	if ratio > 0.45 and ratio < 2.4 then
+		score = score + 5
+	end
+	if obj.Visible == false then
+		score = score - 60
+	end
+	return score
+end
+
+function Scout.guiCandidates(opts)
+	opts = opts or {}
+	local list = {}
+	local ok = pcall(function()
+		local players = game:GetService("Players")
+		local plr = players.LocalPlayer
+		if not plr then
+			return
+		end
+		local playerGui = plr:FindFirstChildOfClass("PlayerGui")
+		if not playerGui then
+			return
+		end
+		for _, obj in ipairs(playerGui:GetDescendants()) do
+			local isGui = false
+			pcall(function()
+				isGui = obj:IsA("GuiObject")
+			end)
+			if isGui and not inOwnGui(obj) then
+				local score = Scout.scoreGui(obj)
+				if score >= (opts.minGuiScore or 45) then
+					local rect = Canvas.rectFromGui(obj)
+					if rect then
+						local fit, coverage = screenFit(rect)
+						if fit > 0.9 then
+							list[#list + 1] = {
+								part = nil,
+								kind = "gui",
+								object = obj,
+								rect = rect,
+								meta = nil,
+								score = score + coverage * 40,
+								label = string.format("界面画布 %s  %.0fx%.0f  评分 %.0f", tostring(obj.Name), obj.AbsoluteSize.X, obj.AbsoluteSize.Y, score),
+							}
+						end
+					end
+				end
+			end
+		end
+	end)
+	if not ok then
+		return {}, "gui scan failed"
+	end
+	return list, nil
+end
+
 --[[
 	Scout.candidates(opts) -> list of
 	  { part, rect, meta, score, label }
 	sorted by score, best first. Only parts that project to the screen survive.
 ]]
+local function mergeLists(a, b, cap)
+	local out = {}
+	for _, item in ipairs(a) do
+		out[#out + 1] = item
+	end
+	for _, item in ipairs(b) do
+		out[#out + 1] = item
+	end
+	table.sort(out, function(x, y)
+		return x.score > y.score
+	end)
+	while #out > (cap or 48) do
+		table.remove(out)
+	end
+	return out
+end
+
 function Scout.candidates(opts)
 	opts = opts or {}
+	local guis = Scout.guiCandidates(opts) or {}
 	local cam = workspace.CurrentCamera
 	if not cam then
 		return {}, "no camera"
@@ -192,7 +345,12 @@ function Scout.candidates(opts)
 
 	local scored = {}
 	for _, part in ipairs(parts) do
+		local generic = GENERIC_NAMES[tostring(part.Name):lower()]
 		local score, why, axis = Scout.scorePart(part, camPos)
+		if generic then
+			score = score - 45
+			why[#why + 1] = "generic name"
+		end
 		if score >= minScore then
 			scored[#scored + 1] = { part = part, score = score, why = why, axis = axis }
 		end
@@ -202,20 +360,37 @@ function Scout.candidates(opts)
 	end)
 
 	local list = {}
+	local seen = {}
 	for _, entry in ipairs(scored) do
+		if #list >= (opts.maxParts or 40) then
+			break
+		end
 		local okRect, rect, meta = pcall(Canvas.rectFromPart, entry.part)
 		if okRect and rect then
-			local s = entry.part.Size
-			list[#list + 1] = {
-				part = entry.part,
-				rect = rect,
-				meta = meta,
-				score = entry.score,
-				label = string.format("%s  %.0fx%.0fx%.0f  score %.0f", tostring(entry.part.Name), s.X, s.Y, s.Z, entry.score),
-			}
+			local fit, coverage = screenFit(rect)
+			-- a "canvas" that only partly fits the screen is almost always a wall
+			-- or the floor, not the drawing surface
+			if fit > 0.75 and coverage > 0.02 and coverage < 1.6 then
+				local key = string.format("%d:%d", math.floor(rect.x0 / 8), math.floor(rect.y0 / 8))
+				if not seen[key] then
+					seen[key] = true
+					local s = entry.part.Size
+					list[#list + 1] = {
+						part = entry.part,
+						kind = "part",
+						rect = rect,
+						meta = meta,
+						score = entry.score + coverage * 40,
+						label = string.format("%s  %.0fx%.0fx%.0f  评分 %.0f", tostring(entry.part.Name), s.X, s.Y, s.Z, entry.score),
+					}
+				end
+			end
 		end
 	end
-	return list, nil
+	table.sort(list, function(a, b)
+		return a.score > b.score
+	end)
+	return mergeLists(guis, list, opts.maxTotal or 48), nil
 end
 
 return Scout

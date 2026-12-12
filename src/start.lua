@@ -191,8 +191,30 @@ function App.setRect(rect, meta)
 	end
 	App.setStatus(fmt, COL.good)
 	App.log(fmt, COL.dim)
+	local vw, vh = Canvas.viewportSize()
+	local area = math.max(1, Canvas.width(rect) * Canvas.height(rect))
+	if area > vw * vh * 2.5 then
+		App.log(string.format("注意：框比整个屏幕还大 %.1f 倍，多半不是画布，换「下一个」或手动框", area / (vw * vh)), COL.bad)
+	end
 	App.refreshMapper()
 	App.overlay()
+end
+
+local MAX_GRID = 512
+
+function App.clampGrid(gw, gh)
+	if not gw or not gh or gw <= 0 or gh <= 0 then
+		return gw, gh
+	end
+	local biggest = math.max(gw, gh)
+	if biggest <= MAX_GRID then
+		return gw, gh
+	end
+	local scale = MAX_GRID / biggest
+	local ngw = math.max(1, math.floor(gw * scale))
+	local ngh = math.max(1, math.floor(gh * scale))
+	App.log(string.format("网格 %dx%d 太大，压到 %dx%d（可调「间距」）", gw, gh, ngw, ngh), COL.bad)
+	return ngw, ngh
 end
 
 function App.applySpacing()
@@ -200,6 +222,7 @@ function App.applySpacing()
 		return
 	end
 	local gw, gh = Canvas.gridFromSpacing(App.rect, App.cfg.spacing or 8)
+	gw, gh = App.clampGrid(gw, gh)
 	App.cfg.gridW, App.cfg.gridH = gw, gh
 	if App.gridWField then
 		App.gridWField.Text = tostring(gw)
@@ -249,6 +272,9 @@ function App.makePlan(quiet)
 	if not App.rect then
 		App.setStatus("请先框定画布（扫描画布 / 按名定位 / 左上+右下）", COL.bad)
 		return nil
+	end
+	if App.cfg.gridW and App.cfg.gridH and App.cfg.gridW > 0 and App.cfg.gridH > 0 then
+		App.cfg.gridW, App.cfg.gridH = App.clampGrid(App.cfg.gridW, App.cfg.gridH)
 	end
 	local ok, plan = pcall(Drawer.buildPlan, App.img, App.cfg)
 	if not ok then
@@ -413,16 +439,20 @@ function App.nextCandidate()
 	end
 	App._candIdx = ((App._candIdx or 0) % #App._candidates) + 1
 	local candidate = App._candidates[App._candIdx]
-	App.cfg.partName = tostring(candidate.part.Name)
+	local kind = candidate.kind or (candidate.part and "part" or "gui")
+	local displayName = candidate.part and tostring(candidate.part.Name)
+		or (candidate.object and tostring(candidate.object.Name))
+		or "画布"
+	App.cfg.partName = displayName
 	if App.partField then
 		App.partField.Text = App.cfg.partName
 	end
 	App.setRect(candidate.rect, candidate.meta)
 	App.applySpacing()
-	App.log(string.format("候选 %d/%d：%s", App._candIdx, #App._candidates, candidate.label), COL.dim)
-	App.setStatus(string.format("画布：%s（%d/%d）", candidate.part.Name, App._candIdx, #App._candidates), COL.good)
+	App.log(string.format("候选 %d/%d（%s）：%s", App._candIdx, #App._candidates, kind == "gui" and "界面" or "零件", candidate.label), COL.dim)
+	App.setStatus(string.format("画布：%s（%d/%d，%s）", displayName, App._candIdx, #App._candidates, kind == "gui" and "界面" or "零件"), COL.good)
 	if App.candLabel then
-		App.candLabel.Text = string.format("%d/%d  %s", App._candIdx, #App._candidates, tostring(candidate.part.Name))
+		App.candLabel.Text = string.format("%d/%d %s %s", App._candIdx, #App._candidates, kind == "gui" and "界面" or "零件", displayName)
 	end
 end
 
@@ -472,6 +502,31 @@ function App.preview()
 	if not ok then
 		App.log("preview: " .. tostring(msg), COL.dim)
 	end
+end
+
+function App.testClick()
+	if not App.rect then
+		App.setStatus("先框定画布，再测试点击", COL.bad)
+		return
+	end
+	Input.setup(App.cfg)
+	local rect = App.rect
+	App.log("发送 5 次测试点击（中心 + 四角）…", COL.text)
+	task.spawn(function()
+		local points = {
+			{ (rect.x0 + rect.x1) / 2, (rect.y0 + rect.y1) / 2 },
+			{ rect.x0 + 8, rect.y0 + 8 },
+			{ rect.x1 - 8, rect.y0 + 8 },
+			{ rect.x0 + 8, rect.y1 - 8 },
+			{ rect.x1 - 8, rect.y1 - 8 },
+		}
+		for _, p in ipairs(points) do
+			Input.click(p[1], p[2])
+			task.wait(0.25)
+		end
+		App.setStatus("已发 5 次测试点击：画布上有反应才说明点击有效", COL.good)
+		App.log("没反应 → 换「笔触：拖线」，或换有鼠标注入的执行器（当前：" .. Input.describe() .. "）", COL.dim)
+	end)
 end
 
 function App.start()

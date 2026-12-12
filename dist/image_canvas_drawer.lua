@@ -1156,6 +1156,57 @@ local function playerGuiRoot()
 	return plr:FindFirstChildOfClass("PlayerGui")
 end
 
+function Canvas.viewportSize()
+	local cam = workspace.CurrentCamera
+	if cam and cam.ViewportSize then
+		return cam.ViewportSize.X, cam.ViewportSize.Y
+	end
+	return 1920, 1080
+end
+
+function Canvas.guiInsetY()
+	local ok, inset = pcall(function()
+		return game:GetService("GuiService"):GetGuiInset()
+	end)
+	if ok and inset and inset.Y then
+		return inset.Y
+	end
+	return 36
+end
+
+-- Rects for ScreenGui-based canvases (mobile drawing apps draw into a Frame,
+-- not into a part). AbsolutePosition is relative to the GUI inset, while mouse
+-- injection works in viewport pixels, so the top bar height is added back.
+function Canvas.rectFromGui(obj)
+	local ok, pos = pcall(function()
+		return obj.AbsolutePosition
+	end)
+	local okSize, size = pcall(function()
+		return obj.AbsoluteSize
+	end)
+	if not ok or not okSize or size.X < 8 or size.Y < 8 then
+		return nil, "no absolute size"
+	end
+	local offsetY = 0
+	local node = obj
+	for _ = 1, 8 do
+		node = node.Parent
+		if not node then
+			break
+		end
+		if node:IsA("ScreenGui") or node.ClassName == "ScreenGui" then
+			offsetY = node.IgnoreGuiInset and 0 or Canvas.guiInsetY()
+			break
+		end
+	end
+	return {
+		x0 = pos.X,
+		y0 = pos.Y + offsetY,
+		x1 = pos.X + size.X,
+		y1 = pos.Y + size.Y + offsetY,
+	}, nil
+end
+
 function Canvas.mouseLocation()
 	local uis = game:GetService("UserInputService")
 	local ok, pos = pcall(function()
@@ -1282,6 +1333,13 @@ local KEYWORDS = {
 	"canvas", "draw", "drawing", "paint", "painting", "art", "board", "sketch",
 	"paper", "whiteboard", "easel", "poster", "billboard", "sign", "pixel",
 	"画", "画板", "画布", "涂鸦",
+}
+
+local GENERIC_NAMES = {
+	part = true, baseplate = true, terrain = true, handle = true, head = true,
+	torso = true, humanoidrootpart = true, mesh = true, model = true, block = true,
+	wedge = true, sphere = true, cylinder = true, union = true, negate = true,
+	door = true, wall = true, floor = true, roof = true, glass = true, brick = true,
 }
 
 local function dimension(part)
@@ -1423,13 +1481,159 @@ local function isOwnCharacter(part, character)
 	return false
 end
 
+local function viewport()
+	return Canvas.viewportSize()
+end
+
+local function screenFit(rect)
+	local vw, vh = viewport()
+	local x0 = math.max(rect.x0, 0)
+	local y0 = math.max(rect.y0, 0)
+	local x1 = math.min(rect.x1, vw)
+	local y1 = math.min(rect.y1, vh)
+	if x1 <= x0 or y1 <= y0 then
+		return 0, 0
+	end
+	local area = (rect.x1 - rect.x0) * (rect.y1 - rect.y0)
+	local visible = (x1 - x0) * (y1 - y0)
+	return visible / area, visible / (vw * vh)
+end
+
+-- GUI canvases: mobile drawing games paint into a Frame/ImageLabel, so those
+-- beat any part in the workspace.
+local function inOwnGui(obj)
+	local node = obj
+	for _ = 1, 10 do
+		if not node then
+			return false
+		end
+		local name = node.Name
+		if name == "ImageCanvasDrawer" or name == "ImageCanvasDrawerRect" then
+			return true
+		end
+		node = node.Parent
+	end
+	return false
+end
+
+function Scout.scoreGui(obj)
+	local size = obj.AbsoluteSize
+	if not size or size.X < 40 or size.Y < 40 then
+		return 0
+	end
+	local vw, vh = viewport()
+	local coverage = (size.X * size.Y) / (vw * vh)
+	if coverage < 0.05 or coverage > 0.98 then
+		return 0
+	end
+	local score = 0
+	if coverage >= 0.12 then
+		score = score + 30
+	end
+	if coverage >= 0.30 then
+		score = score + 15
+	end
+	local okBg, bg = pcall(function()
+		return obj.BackgroundColor3
+	end)
+	local transparency = obj.BackgroundTransparency or 0
+	if okBg and bg and transparency < 0.2 then
+		local lum = (bg.R + bg.G + bg.B) / 3
+		if lum > 0.55 then
+			score = score + 30
+		end
+	end
+	local klass = obj.ClassName
+	if klass == "ImageLabel" or klass == "ImageButton" or klass == "ViewportFrame" then
+		score = score + 10
+	end
+	if klass == "TextButton" or klass == "TextLabel" then
+		score = score - 25
+	end
+	if nameScore(obj.Name) > 0 then
+		score = score + 20
+	end
+	local ratio = size.X / size.Y
+	if ratio > 0.45 and ratio < 2.4 then
+		score = score + 5
+	end
+	if obj.Visible == false then
+		score = score - 60
+	end
+	return score
+end
+
+function Scout.guiCandidates(opts)
+	opts = opts or {}
+	local list = {}
+	local ok = pcall(function()
+		local players = game:GetService("Players")
+		local plr = players.LocalPlayer
+		if not plr then
+			return
+		end
+		local playerGui = plr:FindFirstChildOfClass("PlayerGui")
+		if not playerGui then
+			return
+		end
+		for _, obj in ipairs(playerGui:GetDescendants()) do
+			local isGui = false
+			pcall(function()
+				isGui = obj:IsA("GuiObject")
+			end)
+			if isGui and not inOwnGui(obj) then
+				local score = Scout.scoreGui(obj)
+				if score >= (opts.minGuiScore or 45) then
+					local rect = Canvas.rectFromGui(obj)
+					if rect then
+						local fit, coverage = screenFit(rect)
+						if fit > 0.9 then
+							list[#list + 1] = {
+								part = nil,
+								kind = "gui",
+								object = obj,
+								rect = rect,
+								meta = nil,
+								score = score + coverage * 40,
+								label = string.format("界面画布 %s  %.0fx%.0f  评分 %.0f", tostring(obj.Name), obj.AbsoluteSize.X, obj.AbsoluteSize.Y, score),
+							}
+						end
+					end
+				end
+			end
+		end
+	end)
+	if not ok then
+		return {}, "gui scan failed"
+	end
+	return list, nil
+end
+
 --[[
 	Scout.candidates(opts) -> list of
 	  { part, rect, meta, score, label }
 	sorted by score, best first. Only parts that project to the screen survive.
 ]]
+local function mergeLists(a, b, cap)
+	local out = {}
+	for _, item in ipairs(a) do
+		out[#out + 1] = item
+	end
+	for _, item in ipairs(b) do
+		out[#out + 1] = item
+	end
+	table.sort(out, function(x, y)
+		return x.score > y.score
+	end)
+	while #out > (cap or 48) do
+		table.remove(out)
+	end
+	return out
+end
+
 function Scout.candidates(opts)
 	opts = opts or {}
+	local guis = Scout.guiCandidates(opts) or {}
 	local cam = workspace.CurrentCamera
 	if not cam then
 		return {}, "no camera"
@@ -1462,7 +1666,12 @@ function Scout.candidates(opts)
 
 	local scored = {}
 	for _, part in ipairs(parts) do
+		local generic = GENERIC_NAMES[tostring(part.Name):lower()]
 		local score, why, axis = Scout.scorePart(part, camPos)
+		if generic then
+			score = score - 45
+			why[#why + 1] = "generic name"
+		end
 		if score >= minScore then
 			scored[#scored + 1] = { part = part, score = score, why = why, axis = axis }
 		end
@@ -1472,20 +1681,37 @@ function Scout.candidates(opts)
 	end)
 
 	local list = {}
+	local seen = {}
 	for _, entry in ipairs(scored) do
+		if #list >= (opts.maxParts or 40) then
+			break
+		end
 		local okRect, rect, meta = pcall(Canvas.rectFromPart, entry.part)
 		if okRect and rect then
-			local s = entry.part.Size
-			list[#list + 1] = {
-				part = entry.part,
-				rect = rect,
-				meta = meta,
-				score = entry.score,
-				label = string.format("%s  %.0fx%.0fx%.0f  score %.0f", tostring(entry.part.Name), s.X, s.Y, s.Z, entry.score),
-			}
+			local fit, coverage = screenFit(rect)
+			-- a "canvas" that only partly fits the screen is almost always a wall
+			-- or the floor, not the drawing surface
+			if fit > 0.75 and coverage > 0.02 and coverage < 1.6 then
+				local key = string.format("%d:%d", math.floor(rect.x0 / 8), math.floor(rect.y0 / 8))
+				if not seen[key] then
+					seen[key] = true
+					local s = entry.part.Size
+					list[#list + 1] = {
+						part = entry.part,
+						kind = "part",
+						rect = rect,
+						meta = meta,
+						score = entry.score + coverage * 40,
+						label = string.format("%s  %.0fx%.0fx%.0f  评分 %.0f", tostring(entry.part.Name), s.X, s.Y, s.Z, entry.score),
+					}
+				end
+			end
 		end
 	end
-	return list, nil
+	table.sort(list, function(a, b)
+		return a.score > b.score
+	end)
+	return mergeLists(guis, list, opts.maxTotal or 48), nil
 end
 
 return Scout
@@ -2467,10 +2693,10 @@ function Gui.mount(app)
 
 	-- 操作 --------------------------------------------------------------------
 	local actionRow = row(34)
-	app.startBtn = button(actionRow, "开始绘制", UDim2.fromOffset(132, 30), UDim2.fromOffset(0, 2), COL.good, function()
+	app.startBtn = button(actionRow, "开始绘制", UDim2.fromOffset(112, 30), UDim2.fromOffset(0, 2), COL.good, function()
 		app.start()
 	end)
-	app.pauseBtn = button(actionRow, "暂停", UDim2.fromOffset(76, 30), UDim2.fromOffset(138, 2), COL.panel, function()
+	app.pauseBtn = button(actionRow, "暂停", UDim2.fromOffset(64, 30), UDim2.fromOffset(118, 2), COL.panel, function()
 		if Drawer.state.paused then
 			Drawer.resume()
 			app.pauseBtn.Text = "暂停"
@@ -2479,11 +2705,14 @@ function Gui.mount(app)
 			app.pauseBtn.Text = "继续"
 		end
 	end)
-	app.stopBtn = button(actionRow, "停止", UDim2.fromOffset(70, 30), UDim2.fromOffset(220, 2), Color3.fromRGB(52, 34, 38), function()
+	app.stopBtn = button(actionRow, "停止", UDim2.fromOffset(56, 30), UDim2.fromOffset(188, 2), Color3.fromRGB(52, 34, 38), function()
 		Drawer.stop()
 		app.pauseBtn.Text = "暂停"
 	end)
-	button(actionRow, "隐藏", UDim2.fromOffset(56, 30), UDim2.fromOffset(296, 2), COL.panel, function()
+	button(actionRow, "测试点击", UDim2.fromOffset(56, 30), UDim2.fromOffset(250, 2), COL.panel, function()
+		app.testClick()
+	end)
+	button(actionRow, "隐藏", UDim2.fromOffset(52, 30), UDim2.fromOffset(312, 2), COL.panel, function()
 		gui.Enabled = false
 	end)
 
@@ -2768,8 +2997,30 @@ function App.setRect(rect, meta)
 	end
 	App.setStatus(fmt, COL.good)
 	App.log(fmt, COL.dim)
+	local vw, vh = Canvas.viewportSize()
+	local area = math.max(1, Canvas.width(rect) * Canvas.height(rect))
+	if area > vw * vh * 2.5 then
+		App.log(string.format("注意：框比整个屏幕还大 %.1f 倍，多半不是画布，换「下一个」或手动框", area / (vw * vh)), COL.bad)
+	end
 	App.refreshMapper()
 	App.overlay()
+end
+
+local MAX_GRID = 512
+
+function App.clampGrid(gw, gh)
+	if not gw or not gh or gw <= 0 or gh <= 0 then
+		return gw, gh
+	end
+	local biggest = math.max(gw, gh)
+	if biggest <= MAX_GRID then
+		return gw, gh
+	end
+	local scale = MAX_GRID / biggest
+	local ngw = math.max(1, math.floor(gw * scale))
+	local ngh = math.max(1, math.floor(gh * scale))
+	App.log(string.format("网格 %dx%d 太大，压到 %dx%d（可调「间距」）", gw, gh, ngw, ngh), COL.bad)
+	return ngw, ngh
 end
 
 function App.applySpacing()
@@ -2777,6 +3028,7 @@ function App.applySpacing()
 		return
 	end
 	local gw, gh = Canvas.gridFromSpacing(App.rect, App.cfg.spacing or 8)
+	gw, gh = App.clampGrid(gw, gh)
 	App.cfg.gridW, App.cfg.gridH = gw, gh
 	if App.gridWField then
 		App.gridWField.Text = tostring(gw)
@@ -2826,6 +3078,9 @@ function App.makePlan(quiet)
 	if not App.rect then
 		App.setStatus("请先框定画布（扫描画布 / 按名定位 / 左上+右下）", COL.bad)
 		return nil
+	end
+	if App.cfg.gridW and App.cfg.gridH and App.cfg.gridW > 0 and App.cfg.gridH > 0 then
+		App.cfg.gridW, App.cfg.gridH = App.clampGrid(App.cfg.gridW, App.cfg.gridH)
 	end
 	local ok, plan = pcall(Drawer.buildPlan, App.img, App.cfg)
 	if not ok then
@@ -2990,16 +3245,20 @@ function App.nextCandidate()
 	end
 	App._candIdx = ((App._candIdx or 0) % #App._candidates) + 1
 	local candidate = App._candidates[App._candIdx]
-	App.cfg.partName = tostring(candidate.part.Name)
+	local kind = candidate.kind or (candidate.part and "part" or "gui")
+	local displayName = candidate.part and tostring(candidate.part.Name)
+		or (candidate.object and tostring(candidate.object.Name))
+		or "画布"
+	App.cfg.partName = displayName
 	if App.partField then
 		App.partField.Text = App.cfg.partName
 	end
 	App.setRect(candidate.rect, candidate.meta)
 	App.applySpacing()
-	App.log(string.format("候选 %d/%d：%s", App._candIdx, #App._candidates, candidate.label), COL.dim)
-	App.setStatus(string.format("画布：%s（%d/%d）", candidate.part.Name, App._candIdx, #App._candidates), COL.good)
+	App.log(string.format("候选 %d/%d（%s）：%s", App._candIdx, #App._candidates, kind == "gui" and "界面" or "零件", candidate.label), COL.dim)
+	App.setStatus(string.format("画布：%s（%d/%d，%s）", displayName, App._candIdx, #App._candidates, kind == "gui" and "界面" or "零件"), COL.good)
 	if App.candLabel then
-		App.candLabel.Text = string.format("%d/%d  %s", App._candIdx, #App._candidates, tostring(candidate.part.Name))
+		App.candLabel.Text = string.format("%d/%d %s %s", App._candIdx, #App._candidates, kind == "gui" and "界面" or "零件", displayName)
 	end
 end
 
@@ -3049,6 +3308,31 @@ function App.preview()
 	if not ok then
 		App.log("preview: " .. tostring(msg), COL.dim)
 	end
+end
+
+function App.testClick()
+	if not App.rect then
+		App.setStatus("先框定画布，再测试点击", COL.bad)
+		return
+	end
+	Input.setup(App.cfg)
+	local rect = App.rect
+	App.log("发送 5 次测试点击（中心 + 四角）…", COL.text)
+	task.spawn(function()
+		local points = {
+			{ (rect.x0 + rect.x1) / 2, (rect.y0 + rect.y1) / 2 },
+			{ rect.x0 + 8, rect.y0 + 8 },
+			{ rect.x1 - 8, rect.y0 + 8 },
+			{ rect.x0 + 8, rect.y1 - 8 },
+			{ rect.x1 - 8, rect.y1 - 8 },
+		}
+		for _, p in ipairs(points) do
+			Input.click(p[1], p[2])
+			task.wait(0.25)
+		end
+		App.setStatus("已发 5 次测试点击：画布上有反应才说明点击有效", COL.good)
+		App.log("没反应 → 换「笔触：拖线」，或换有鼠标注入的执行器（当前：" .. Input.describe() .. "）", COL.dim)
+	end)
 end
 
 function App.start()
