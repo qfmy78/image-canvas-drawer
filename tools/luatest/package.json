@@ -1,0 +1,8 @@
+{
+  "name": "luatest",
+  "private": true,
+  "version": "1.0.0",
+  "dependencies": {
+    "fengari": "^0.1.4"
+  }
+}

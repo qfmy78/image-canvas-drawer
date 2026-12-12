@@ -1,0 +1,6 @@
+tests/fixtures/
+tests/__pycache__/
+tools/luatest/node_modules/
+tools/luatest/package-lock.json
+*.pyc
+.DS_Store

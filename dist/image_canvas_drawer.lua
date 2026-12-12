@@ -1,0 +1,2771 @@
+--!nocheck
+--[[
+	Image Canvas Drawer — paste a picture and let it draw itself on a Roblox
+	canvas (Free Draw, Spray Paint, Draw & Donate, sketch pads, anything that
+	takes mouse input).
+
+	Load:
+		loadstring(game:HttpGet("{url}"))()
+
+	Hotkeys:
+		RightShift  show / hide the panel
+		P           pause / resume
+		V           stop
+
+	Everything runs client-side through your executor's mouse functions; the
+	game only ever sees ordinary clicks. See README.md for the full manual.
+]]
+
+-- ===== src/png.lua =====
+local PNG = (function()
+-- Pure-Lua PNG decoder (no external libs). Lua 5.1+/Luau compatible subset.
+-- Returns: width, height, r, g, b, a  (flat 1-based tables, index = y*width+x+1)
+
+local PNG = {}
+
+local byte = string.byte
+local sub = string.sub
+local floor = math.floor
+local concat = table.concat
+local unpack = table.unpack or unpack
+local char = string.char
+
+local function u32(s, i)
+	return ((byte(s, i) * 256 + byte(s, i + 1)) * 256 + byte(s, i + 2)) * 256 + byte(s, i + 3)
+end
+
+local function u16(s, i)
+	return byte(s, i) * 256 + byte(s, i + 1)
+end
+
+-- ============================================================ inflate (RFC1951)
+
+local P2 = {}
+do
+	local v = 1
+	for i = 0, 40 do
+		P2[i] = v
+		v = v * 2
+	end
+end
+
+local function inflate(startpos, src)
+	local sp = startpos
+	local bitbuf, bitcnt = 0, 0
+
+	local function need(n)
+		while bitcnt < n do
+			local b = byte(src, sp)
+			if not b then
+				error("inflate: truncated stream", 0)
+			end
+			sp = sp + 1
+			bitbuf = bitbuf + b * P2[bitcnt]
+			bitcnt = bitcnt + 8
+		end
+	end
+
+	local function getbits(n)
+		if n == 0 then
+			return 0
+		end
+		need(n)
+		local p = P2[n]
+		local v = bitbuf % p
+		bitbuf = (bitbuf - v) / p
+		bitcnt = bitcnt - n
+		return v
+	end
+
+	-- output
+	local out, outn = {}, 0
+	local function emit(v)
+		outn = outn + 1
+		out[outn] = v
+	end
+
+	-- huffman: count[] (0..15), symbol[] (0-based values)
+	local function construct(count, symbol, lengths, n)
+		for i = 0, 15 do
+			count[i] = 0
+		end
+		for i = 1, n do
+			local l = lengths[i]
+			count[l] = count[l] + 1
+		end
+		if count[0] == n then
+			return 0
+		end
+		local left = 1
+		for len = 1, 15 do
+			left = left * 2 - count[len]
+			if left < 0 then
+				error("inflate: over-subscribed code", 0)
+			end
+		end
+		local offs = {}
+		offs[1] = 1
+		for len = 1, 14 do
+			offs[len + 1] = offs[len] + count[len]
+		end
+		for sym = 1, n do
+			local l = lengths[sym]
+			if l ~= 0 then
+				symbol[offs[l]] = sym - 1
+				offs[l] = offs[l] + 1
+			end
+		end
+		return left
+	end
+
+	local function decode(count, symbol)
+		local code, first, index = 0, 0, 0
+		for len = 1, 15 do
+			code = code + getbits(1)
+			local c = count[len]
+			if code - c < first then
+				return symbol[index + (code - first) + 1]
+			end
+			index = index + c
+			first = (first + c) * 2
+			code = code * 2
+		end
+		error("inflate: bad huffman code", 0)
+	end
+
+	local lencodeC, lencodeS = {}, {}
+	local distcodeC, distcodeS = {}, {}
+	local lengthBase = { 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258 }
+	local lengthExtra = { 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0 }
+	local distBase = { 1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577 }
+	local distExtra = { 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13 }
+
+	local fixedLit, fixedDist
+	local function buildFixed()
+		if fixedLit then
+			return
+		end
+		fixedLit = {}
+		local lens = {}
+		for i = 1, 288 do
+			if i <= 144 then
+				lens[i] = 8
+			elseif i <= 256 then
+				lens[i] = 9
+			elseif i <= 280 then
+				lens[i] = 7
+			else
+				lens[i] = 8
+			end
+		end
+		construct(lencodeC, lencodeS, lens, 288)
+		for i = 1, 30 do
+			lens[i] = 5
+		end
+		construct(distcodeC, distcodeS, lens, 30)
+		fixedDist = true
+	end
+
+	local clenOrder = { 16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15 }
+
+	local last = 0
+	while last == 0 do
+		last = getbits(1)
+		local btype = getbits(2)
+		if btype == 0 then
+			-- stored
+			bitbuf, bitcnt = 0, 0
+			local len = byte(src, sp) + byte(src, sp + 1) * 256
+			local nlen = byte(src, sp + 2) + byte(src, sp + 3) * 256
+			if (len + nlen) % 65536 ~= 65535 then
+				error("inflate: bad stored block length", 0)
+			end
+			sp = sp + 4
+			for i = 1, len do
+				emit(byte(src, sp + i - 1))
+			end
+			sp = sp + len
+		elseif btype == 1 then
+			if not fixedLit then
+				buildFixed()
+			end
+			while true do
+				local sym = decode(lencodeC, lencodeS)
+				if sym < 256 then
+					emit(sym)
+				elseif sym == 256 then
+					break
+				else
+					local li = sym - 256
+					local length = lengthBase[li] + getbits(lengthExtra[li])
+					local dsym = decode(distcodeC, distcodeS) + 1
+					local dist = distBase[dsym] + getbits(distExtra[dsym])
+					local from = outn - dist + 1
+					if from < 1 then
+						error("inflate: distance too far back", 0)
+					end
+					for _ = 1, length do
+						outn = outn + 1
+						out[outn] = out[from]
+						from = from + 1
+					end
+				end
+			end
+		elseif btype == 2 then
+			local hlit = getbits(5) + 257
+			local hdist = getbits(5) + 1
+			local hclen = getbits(4) + 4
+			local clens = {}
+			for i = 1, 19 do
+				clens[i] = 0
+			end
+			for i = 1, hclen do
+				clens[clenOrder[i] + 1] = getbits(3)
+			end
+			local cc, cs = {}, {}
+			construct(cc, cs, clens, 19)
+			local lens = {}
+			local i = 1
+			while i <= hlit + hdist do
+				local sym = decode(cc, cs)
+				if sym < 16 then
+					lens[i] = sym
+					i = i + 1
+				elseif sym == 16 then
+					if i == 1 then
+						error("inflate: repeat with no previous", 0)
+					end
+					local prev = lens[i - 1]
+					for _ = 1, 3 + getbits(2) do
+						lens[i] = prev
+						i = i + 1
+					end
+				elseif sym == 17 then
+					for _ = 1, 3 + getbits(3) do
+						lens[i] = 0
+						i = i + 1
+					end
+				else
+					for _ = 1, 11 + getbits(7) do
+						lens[i] = 0
+						i = i + 1
+					end
+				end
+			end
+			local litLens, distLens = {}, {}
+			for k = 1, hlit do
+				litLens[k] = lens[k]
+			end
+			for k = 1, hdist do
+				distLens[k] = lens[hlit + k] or 0
+			end
+			construct(lencodeC, lencodeS, litLens, hlit)
+			construct(distcodeC, distcodeS, distLens, hdist)
+			while true do
+				local sym = decode(lencodeC, lencodeS)
+				if sym < 256 then
+					emit(sym)
+				elseif sym == 256 then
+					break
+				else
+					local li = sym - 256
+					if not lengthBase[li] then
+						error("inflate: bad length symbol " .. tostring(sym), 0)
+					end
+					local length = lengthBase[li] + getbits(lengthExtra[li])
+					local dsym = decode(distcodeC, distcodeS) + 1
+					local dist = distBase[dsym] + getbits(distExtra[dsym])
+					local from = outn - dist + 1
+					if from < 1 then
+						error("inflate: distance too far back", 0)
+					end
+					for _ = 1, length do
+						outn = outn + 1
+						out[outn] = out[from]
+						from = from + 1
+					end
+				end
+			end
+		else
+			error("inflate: bad block type", 0)
+		end
+	end
+
+	local parts = {}
+	for i = 1, outn, 128 do
+		local hi = i + 127
+		if hi > outn then
+			hi = outn
+		end
+		parts[#parts + 1] = char(unpack(out, i, hi))
+	end
+	return concat(parts)
+end
+
+-- ============================================================ PNG
+
+local function paeth(a, b, c)
+	local p = a + b - c
+	local pa, pb, pc = math.abs(p - a), math.abs(p - b), math.abs(p - c)
+	if pa <= pb and pa <= pc then
+		return a
+	elseif pb <= pc then
+		return b
+	end
+	return c
+end
+
+local CHANNELS = { [0] = 1, [2] = 3, [3] = 1, [4] = 2, [6] = 4 }
+
+function PNG.decode(bytes)
+	if type(bytes) ~= "string" or #bytes < 8 or sub(bytes, 2, 4) ~= "PNG" then
+		error("not a PNG", 0)
+	end
+	local pos = 9
+	local width, height, depth, colortype, interlace
+	local idat = {}
+	local plte, trns
+	while pos <= #bytes do
+		local len = u32(bytes, pos)
+		local ctype = sub(bytes, pos + 4, pos + 7)
+		local dataStart = pos + 8
+		if ctype == "IHDR" then
+			width = u32(bytes, dataStart)
+			height = u32(bytes, dataStart + 4)
+			depth = byte(bytes, dataStart + 8)
+			colortype = byte(bytes, dataStart + 9)
+			interlace = byte(bytes, dataStart + 12)
+		elseif ctype == "PLTE" then
+			plte = sub(bytes, dataStart, dataStart + len - 1)
+		elseif ctype == "tRNS" then
+			trns = sub(bytes, dataStart, dataStart + len - 1)
+		elseif ctype == "IDAT" then
+			idat[#idat + 1] = sub(bytes, dataStart, dataStart + len - 1)
+		elseif ctype == "IEND" then
+			break
+		end
+		pos = dataStart + len + 4
+	end
+	if not width or not height then
+		error("PNG: missing IHDR", 0)
+	end
+	if interlace ~= 0 then
+		error("PNG: interlaced images are not supported (re-save without interlace)", 0)
+	end
+	local channels = CHANNELS[colortype]
+	if not channels then
+		error("PNG: unsupported color type " .. tostring(colortype), 0)
+	end
+	if not (depth == 1 or depth == 2 or depth == 4 or depth == 8 or depth == 16) then
+		error("PNG: unsupported bit depth " .. tostring(depth), 0)
+	end
+
+	local raw = inflate(3, concat(idat)) -- zlib header is 2 bytes; deflate starts at byte 3
+
+	local bitsPerPixel = channels * depth
+	local bpp = math.max(1, floor(bitsPerPixel / 8))
+	local stride = floor((width * bitsPerPixel + 7) / 8)
+	local expected = height * (stride + 1)
+	if #raw < expected then
+		error("PNG: short pixel data (" .. #raw .. " < " .. expected .. ")", 0)
+	end
+
+	-- unfilter into a byte table
+	local rows = {}
+	local prev = {}
+	for i = 1, stride do
+		prev[i] = 0
+	end
+	local p = 1
+	for y = 1, height do
+		local ftype = byte(raw, p)
+		p = p + 1
+		local cur = {}
+		for i = 1, stride do
+			cur[i] = byte(raw, p + i - 1)
+		end
+		p = p + stride
+		if ftype == 1 then
+			for i = bpp + 1, stride do
+				cur[i] = (cur[i] + cur[i - bpp]) % 256
+			end
+		elseif ftype == 2 then
+			for i = 1, stride do
+				cur[i] = (cur[i] + prev[i]) % 256
+			end
+		elseif ftype == 3 then
+			for i = 1, stride do
+				local left = i > bpp and cur[i - bpp] or 0
+				cur[i] = (cur[i] + floor((left + prev[i]) / 2)) % 256
+			end
+		elseif ftype == 4 then
+			for i = 1, stride do
+				local left = i > bpp and cur[i - bpp] or 0
+				local ul = i > bpp and prev[i - bpp] or 0
+				cur[i] = (cur[i] + paeth(left, prev[i], ul)) % 256
+			end
+		elseif ftype ~= 0 then
+			error("PNG: bad filter type " .. tostring(ftype), 0)
+		end
+		rows[y] = cur
+		prev = cur
+	end
+
+	-- extract pixels
+	local n = width * height
+	local R, G, B, A = {}, {}, {}, {}
+	local maxv = 2 ^ depth - 1
+	local scale = depth == 16 and 1 / 256 or 1
+	local function sample(cur, index) -- 0-based sample index within the row
+		if depth == 8 then
+			return cur[index + 1]
+		elseif depth == 16 then
+			return cur[index * 2 + 1] * 256 + cur[index * 2 + 2]
+		else
+			local bitPos = index * depth
+			local bytePos = floor(bitPos / 8) + 1
+			local shift = 8 - depth - (bitPos % 8)
+			local v = floor(cur[bytePos] / (2 ^ shift)) % (2 ^ depth)
+			return v
+		end
+	end
+
+	-- fast path: 8-bit samples can be read straight out of the unfiltered rows
+	if depth == 8 then
+		if colortype == 2 then
+			for y = 1, height do
+				local cur = rows[y]
+				local base = (y - 1) * width + 1
+				local o = 1
+				for x = 0, width - 1 do
+					local i = base + x
+					R[i], G[i], B[i], A[i] = cur[o], cur[o + 1], cur[o + 2], 255
+					o = o + 3
+				end
+			end
+		elseif colortype == 6 then
+			for y = 1, height do
+				local cur = rows[y]
+				local base = (y - 1) * width + 1
+				local o = 1
+				for x = 0, width - 1 do
+					local i = base + x
+					R[i], G[i], B[i], A[i] = cur[o], cur[o + 1], cur[o + 2], cur[o + 3]
+					o = o + 4
+				end
+			end
+		elseif colortype == 0 then
+			for y = 1, height do
+				local cur = rows[y]
+				local base = (y - 1) * width + 1
+				for x = 0, width - 1 do
+					local v = cur[x + 1]
+					local i = base + x
+					R[i], G[i], B[i], A[i] = v, v, v, 255
+				end
+			end
+		elseif colortype == 3 then
+			for y = 1, height do
+				local cur = rows[y]
+				local base = (y - 1) * width + 1
+				for x = 0, width - 1 do
+					local idx = cur[x + 1]
+					local i = base + x
+					R[i] = byte(plte, idx * 3 + 1) or 0
+					G[i] = byte(plte, idx * 3 + 2) or 0
+					B[i] = byte(plte, idx * 3 + 3) or 0
+					A[i] = (trns and byte(trns, idx + 1)) or 255
+				end
+			end
+		else -- 4: gray + alpha
+			for y = 1, height do
+				local cur = rows[y]
+				local base = (y - 1) * width + 1
+				local o = 1
+				for x = 0, width - 1 do
+					local i = base + x
+					local v, av = cur[o], cur[o + 1]
+					R[i], G[i], B[i], A[i] = v, v, v, av
+					o = o + 2
+				end
+			end
+		end
+		return width, height, R, G, B, A
+	end
+
+	for y = 1, height do
+		local cur = rows[y]
+		for x = 0, width - 1 do
+			local i = (y - 1) * width + x + 1
+			local r, g, b, a
+			if colortype == 0 then
+				local v = sample(cur, x)
+				r = depth == 16 and floor(v * scale) or floor(v * 255 / maxv)
+				g, b, a = r, r, 255
+			elseif colortype == 2 then
+				r = sample(cur, x * 3)
+				g = sample(cur, x * 3 + 1)
+				b = sample(cur, x * 3 + 2)
+				r, g, b = floor(r * scale), floor(g * scale), floor(b * scale)
+				a = 255
+			elseif colortype == 3 then
+				local idx = sample(cur, x)
+				r = byte(plte, idx * 3 + 1) or 0
+				g = byte(plte, idx * 3 + 2) or 0
+				b = byte(plte, idx * 3 + 3) or 0
+				a = (trns and byte(trns, idx + 1)) or 255
+			elseif colortype == 4 then
+				local v = sample(cur, x * 2)
+				local av = sample(cur, x * 2 + 1)
+				r = depth == 16 and floor(v * scale) or floor(v * 255 / maxv)
+				g, b = r, r
+				a = depth == 16 and floor(av * scale) or floor(av * 255 / maxv)
+			else -- 6
+				r = sample(cur, x * 4)
+				g = sample(cur, x * 4 + 1)
+				b = sample(cur, x * 4 + 2)
+				a = sample(cur, x * 4 + 3)
+				r, g, b, a = floor(r * scale), floor(g * scale), floor(b * scale), floor(a * scale)
+			end
+			R[i], G[i], B[i], A[i] = r, g, b, a
+		end
+	end
+	return width, height, R, G, B, A
+end
+
+PNG._inflate = function(bytes, pos)
+	return inflate(pos, bytes)
+end
+
+return PNG
+end)()
+
+-- ===== src/image.lua =====
+local Image = (function()
+--[[
+	image.lua — pure-Lua image maths for the canvas drawer.
+
+	No Roblox API is touched here, so this module can be unit-tested with any
+	Lua 5.1+/Luau interpreter (see tests/test_image.lua).
+
+	Image object: { w, h, r, g, b, a } where r/g/b/a are 1-based flat tables,
+	byte values 0..255, index = (y - 1) * w + x + 1. Alpha is composited onto
+	white when sampling, so transparent areas become "paper".
+]]
+
+local Image = {}
+
+local floor, abs, max, min, sqrt = math.floor, math.abs, math.max, math.min, math.sqrt
+
+-- nearest palette helpers -----------------------------------------------------
+
+local function hexToRgb(hex)
+	if type(hex) == "number" then
+		return floor(hex / 65536) % 256, floor(hex / 256) % 256, hex % 256
+	end
+	local s = tostring(hex):gsub("#", "")
+	if #s == 3 then
+		s = s:sub(1, 1):rep(2) .. s:sub(2, 2):rep(2) .. s:sub(3, 3):rep(2)
+	end
+	return tonumber(s:sub(1, 2), 16) or 0, tonumber(s:sub(3, 4), 16) or 0, tonumber(s:sub(5, 6), 16) or 0
+end
+
+Image.hexToRgb = hexToRgb
+
+function Image.luma(r, g, b)
+	return 0.299 * r + 0.587 * g + 0.114 * b
+end
+
+-- Box-filter downscale: every destination cell averages the whole source area
+-- it covers, so thin lines survive instead of aliasing away.
+function Image.sample(img, gw, gh, solidAlpha)
+	local sw, sh = img.w, img.h
+	local R, G, B, A = {}, {}, {}, {}
+	local idx = 0
+	for gy = 0, gh - 1 do
+		local sy0 = floor(gy * sh / gh)
+		local sy1 = max(sy0 + 1, floor((gy + 1) * sh / gh))
+		if sy1 > sh then
+			sy1 = sh
+		end
+		for gx = 0, gw - 1 do
+			local sx0 = floor(gx * sw / gw)
+			local sx1 = max(sx0 + 1, floor((gx + 1) * sw / gw))
+			if sx1 > sw then
+				sx1 = sw
+			end
+			local sr, sg, sb, sa, n = 0, 0, 0, 0, 0
+			for sy = sy0, sy1 - 1 do
+				local row = sy * sw
+				for sx = sx0, sx1 - 1 do
+					local i = row + sx + 1
+					sr = sr + img.r[i]
+					sg = sg + img.g[i]
+					sb = sb + img.b[i]
+					sa = sa + (img.a and img.a[i] or 255)
+					n = n + 1
+				end
+			end
+			idx = idx + 1
+			R[idx] = sr / n
+			G[idx] = sg / n
+			B[idx] = sb / n
+			A[idx] = sa / n
+		end
+	end
+	-- composite over white
+	if solidAlpha then
+		for i = 1, idx do
+			local al = A[i] / 255
+			R[i] = R[i] * al + 255 * (1 - al)
+			G[i] = G[i] * al + 255 * (1 - al)
+			B[i] = B[i] * al + 255 * (1 - al)
+			A[i] = 255
+		end
+	end
+	return R, G, B, A
+end
+
+-- 3x3 Sobel on a luminance grid; result normalised to 0..255.
+local function sobel(L, gw, gh)
+	local out = {}
+	for y = 0, gh - 1 do
+		for x = 0, gw - 1 do
+			local function at(dx, dy)
+				local nx, ny = x + dx, y + dy
+				if nx < 0 or ny < 0 or nx >= gw or ny >= gh then
+					return 0
+				end
+				return L[ny * gw + nx + 1]
+			end
+			local gx = (at(-1, -1) + 2 * at(-1, 0) + at(-1, 1)) - (at(1, -1) + 2 * at(1, 0) + at(1, 1))
+			local gy = (at(-1, -1) + 2 * at(0, -1) + at(1, -1)) - (at(-1, 1) + 2 * at(0, 1) + at(1, 1))
+			local m = sqrt(gx * gx + gy * gy) / 4
+			if m > 255 then
+				m = 255
+			end
+			out[y * gw + x + 1] = m
+		end
+	end
+	return out
+end
+
+-- Floyd–Steinberg: approximate grey levels with on/off ink only.
+local function ditherMask(L, gw, gh, threshold)
+	local work = {}
+	for i = 1, gw * gh do
+		work[i] = L[i]
+	end
+	local mask = {}
+	local t = 255 * threshold
+	for y = 0, gh - 1 do
+		for x = 0, gw - 1 do
+			local i = y * gw + x + 1
+			local old = work[i]
+			local new = old < t and 0 or 255
+			mask[i] = new == 0
+			local err = old - new
+			local function spread(nx, ny, f)
+				if nx < 0 or nx >= gw or ny < 0 or ny >= gh then
+					return
+				end
+				local j = ny * gw + nx + 1
+				work[j] = work[j] + err * f
+			end
+			spread(x + 1, y, 7 / 16)
+			spread(x - 1, y + 1, 3 / 16)
+			spread(x, y + 1, 5 / 16)
+			spread(x + 1, y + 1, 1 / 16)
+		end
+	end
+	return mask
+end
+
+local function gridDims(img, opts)
+	local gw = opts.gridW
+	local gh = opts.gridH
+	if not gw and not gh then
+		gw = min(img.w, 64)
+		gh = min(img.h, 64)
+	end
+	if gw and not gh then
+		if opts.fit == "contain" or opts.fit == nil then
+			gh = max(1, floor(gw * img.h / img.w + 0.5))
+		else
+			gh = gw
+		end
+	end
+	if gh and not gw then
+		gw = max(1, floor(gh * img.w / img.h + 0.5))
+	end
+	gw = max(1, floor(gw))
+	gh = max(1, floor(gh))
+	return gw, gh
+end
+
+--[[
+	Build a draw plan.
+
+	opts:
+	  gridW, gridH        target resolution in brush dots
+	  fit                 "contain" (keep aspect) | "stretch"
+	  threshold           0..1, luminance below this = ink (default 0.5)
+	  invert              swap ink/paper
+	  edges               keep only Sobel edges (line-art mode)
+	  dither              Floyd–Steinberg before thresholding
+	  palette             array of hex strings/numbers → per-cell nearest colour
+	  solid               draw paper cells too (needs palette/solid colour)
+]]
+function Image.plan(img, opts)
+	opts = opts or {}
+	local gw, gh = gridDims(img, opts)
+	local R, G, B = Image.sample(img, gw, gh, true)
+
+	local L = {}
+	for i = 1, gw * gh do
+		L[i] = Image.luma(R[i], G[i], B[i])
+	end
+
+	if opts.edges then
+		L = sobel(L, gw, gh)
+		-- edge magnitude is "ink strength": high = line
+		for i = 1, gw * gh do
+			L[i] = 255 - L[i]
+		end
+	end
+
+	local threshold = opts.threshold
+	if threshold == nil then
+		threshold = 0.5
+	end
+
+	local mask
+	if opts.dither then
+		mask = ditherMask(L, gw, gh, threshold)
+	else
+		mask = {}
+		local t = 255 * threshold
+		for i = 1, gw * gh do
+			mask[i] = L[i] < t
+		end
+	end
+	if opts.invert then
+		for i = 1, gw * gh do
+			mask[i] = not mask[i]
+		end
+	end
+
+	local palette = opts.palette
+	local pal = nil
+	if palette and #palette > 0 then
+		pal = {}
+		for i = 1, #palette do
+			local r, g, b = hexToRgb(palette[i])
+			pal[i] = { r = r, g = g, b = b, hex = palette[i] }
+		end
+	end
+
+	local colorIdx = {}
+	if pal then
+		for i = 1, gw * gh do
+			local best, bestD = 1, math.huge
+			for p = 1, #pal do
+				local dr, dg, db = R[i] - pal[p].r, G[i] - pal[p].g, B[i] - pal[p].b
+				local d = dr * dr + dg * dg + db * db
+				if d < bestD then
+					bestD, best = d, p
+				end
+			end
+			colorIdx[i] = best
+		end
+	end
+
+	if opts.solid then
+		for i = 1, gw * gh do
+			mask[i] = true
+		end
+	end
+
+	-- runs per row for line/stroke modes
+	local runs, ink = {}, 0
+	for y = 0, gh - 1 do
+		local startX = nil
+		for x = 0, gw do
+			local on = false
+			if x < gw then
+				local i = y * gw + x + 1
+				on = mask[i]
+				if on then
+					ink = ink + 1
+				end
+			end
+			if on and not startX then
+				startX = x
+			elseif (not on) and startX then
+				local first = y * gw + startX + 1
+				local last = y * gw + x
+				-- split a run when the palette colour changes
+				if pal then
+					local runStart = startX
+					local curColor = colorIdx[first]
+					for xx = startX + 1, x do
+						local ci = colorIdx[y * gw + xx]
+						if ci ~= curColor then
+							runs[#runs + 1] = { row = y, x0 = runStart, x1 = xx - 2, color = curColor }
+							runStart, curColor = xx - 1, ci
+						end
+					end
+					runs[#runs + 1] = { row = y, x0 = runStart, x1 = x - 1, color = curColor }
+				else
+					runs[#runs + 1] = { row = y, x0 = startX, x1 = x - 1 }
+				end
+				startX = nil
+			end
+		end
+	end
+
+	return {
+		gw = gw,
+		gh = gh,
+		mask = mask,
+		luma = L,
+		rgb = { r = R, g = G, b = B },
+		colorIdx = colorIdx,
+		palette = pal,
+		runs = runs,
+		ink = ink,
+		total = gw * gh,
+	}
+end
+
+return Image
+end)()
+
+-- ===== src/exec.lua =====
+local Exec = (function()
+--[[
+	exec.lua — executor bridge.
+
+	Everything here is optional: each helper resolves at runtime, tries the
+	common executor names, and degrades gracefully so the drawer still works
+	(manually) on a bare executor.
+]]
+
+local Exec = {}
+
+local function first(...)
+	for i = 1, select("#", ...) do
+		local v = select(i, ...)
+		if v ~= nil then
+			return v
+		end
+	end
+	return nil
+end
+
+local function resolve(names)
+	for i = 1, #names do
+		local ok, fn = pcall(function()
+			return rawget(getfenv and getfenv() or _G, names[i])
+		end)
+		if ok and type(fn) == "function" then
+			return fn, names[i]
+		end
+		local ok2, fn2 = pcall(function()
+			return _G[names[i]]
+		end)
+		if ok2 and type(fn2) == "function" then
+			return fn2, names[i]
+		end
+	end
+	return nil
+end
+
+function Exec.setup()
+	Exec.request = resolve({ "request", "http_request", "syn", "http" })
+end
+
+-- Some executors expose syn.request / http.request as a table field, others as
+-- a bare function. Normalise both into Exec.httpGet(url) -> body, status.
+local function callRequest(url, headers)
+	local fn = Exec.request
+	if not fn then
+		return nil, "no request/http_request available"
+	end
+	local opts = { Url = url, Method = "GET" }
+	if headers then
+		opts.Headers = headers
+	end
+	local ok, res = pcall(fn, opts)
+	if ok and type(res) == "table" and type(res.Body) == "string" then
+		return res.Body, res.StatusCode
+	end
+	-- http.request style: http.request({Url=...}) returns table too; bare fn style:
+	local ok2, body = pcall(fn, url)
+	if ok2 and type(body) == "string" then
+		return body, 200
+	end
+	return nil, tostring(res)
+end
+
+local function httpGetFromGame(url)
+	local ok, body = pcall(function()
+		return game:HttpGet(url, true)
+	end)
+	if ok and type(body) == "string" and #body > 0 then
+		return body, 200
+	end
+	return nil, "game:HttpGet failed"
+end
+
+function Exec.httpGet(url, headers)
+	Exec.setup()
+	local body, status = callRequest(url, headers)
+	if body and #body > 0 then
+		return body, status
+	end
+	local body2, status2 = httpGetFromGame(url)
+	if body2 then
+		return body2, status2
+	end
+	error("HTTP request failed: " .. tostring(status) .. " / " .. tostring(status2), 0)
+end
+
+function Exec.mkdir(path)
+	local fn = resolve({ "makefolder", "make_folder", "createfolder" })
+	if fn then
+		pcall(fn, path)
+	end
+end
+
+function Exec.write(path, data)
+	local fn = resolve({ "writefile", "write_file", "savefile" })
+	if not fn then
+		return false
+	end
+	local ok = pcall(fn, path, data)
+	return ok
+end
+
+function Exec.read(path)
+	local fn = resolve({ "readfile", "read_file", "loadfile" })
+	if not fn then
+		return nil
+	end
+	local ok, data = pcall(fn, path)
+	if ok and type(data) == "string" then
+		return data
+	end
+	return nil
+end
+
+function Exec.exists(path)
+	local fn = resolve({ "isfile", "file_exists", "isfileexists" })
+	if fn then
+		local ok, res = pcall(fn, path)
+		return ok and res == true
+	end
+	-- fall back to trying to read it
+	return Exec.read(path) ~= nil
+end
+
+function Exec.asset(path)
+	local fn = resolve({ "getcustomasset", "getsynasset", "getasset" })
+	if not fn then
+		return nil
+	end
+	local ok, url = pcall(fn, path)
+	if ok and type(url) == "string" then
+		return url
+	end
+	return nil
+end
+
+function Exec.mouse(fnName)
+	return resolve(fnName and { fnName } or {})
+end
+
+function Exec.named(names)
+	return resolve(names)
+end
+
+function Exec.copy(text)
+	local fn = resolve({ "setclipboard", "toclipboard", "set_clipboard" })
+	if fn then
+		pcall(fn, text)
+		return true
+	end
+	return false
+end
+
+function Exec.identify()
+	local fn = resolve({ "identifyexecutor", "getexecutorname" })
+	if fn then
+		local ok, name = pcall(fn)
+		if ok and name then
+			return tostring(name)
+		end
+	end
+	return "unknown"
+end
+
+function Exec.hasDrawing()
+	if Drawing and type(Drawing.new) == "function" then
+		return true
+	end
+	local ok, d = pcall(function()
+		return Drawing
+	end)
+	return ok and d ~= nil
+end
+
+function Exec.notify(text, duration)
+	local fn = resolve({ "notify", "Notification" })
+	if fn then
+		pcall(fn, text)
+		return
+	end
+	local ok = pcall(function()
+		game:GetService("StarterGui"):SetCore("SendNotification", {
+			Title = "Image Canvas Drawer",
+			Text = tostring(text),
+			Duration = duration or 4,
+		})
+	end)
+end
+
+Exec.first = first
+
+return Exec
+end)()
+
+-- ===== src/canvas.lua =====
+local Canvas = (function()
+--[[
+	canvas.lua — where the picture goes on screen.
+
+	A "rect" is a plain table { x0, y0, x1, y1 } in viewport pixels:
+	x0 < x1 (left→right) and y0 < y1 (top→bottom).
+
+	Mapper math here is pure (no Roblox calls), the acquisition helpers at the
+	bottom do touch the engine.
+]]
+
+local Canvas = {}
+
+local floor, abs = math.floor, math.abs
+
+function Canvas.normalize(x0, y0, x1, y1)
+	if x0 > x1 then
+		x0, x1 = x1, x0
+	end
+	if y0 > y1 then
+		y0, y1 = y1, y0
+	end
+	return { x0 = x0, y0 = y0, x1 = x1, y1 = y1 }
+end
+
+function Canvas.width(rect)
+	return rect.x1 - rect.x0
+end
+
+function Canvas.height(rect)
+	return rect.y1 - rect.y0
+end
+
+function Canvas.isValid(rect)
+	return rect ~= nil and rect.x1 - rect.x0 >= 2 and rect.y1 - rect.y0 >= 2
+end
+
+--[[
+	mapper(gx, gy) -> screenX, screenY   (cell centres, 0-based cell coords)
+
+	opts:
+	  rotate   0 | 90 | 180 | 270   (rotate the picture inside the rect)
+	  flipX, flipY                  (mirror after rotation)
+	  inset                         pixels trimmed off every edge (frame border)
+]]
+function Canvas.makeMapper(rect, gw, gh, opts)
+	opts = opts or {}
+	local inset = opts.inset or 0
+	local x0, y0 = rect.x0 + inset, rect.y0 + inset
+	local x1, y1 = rect.x1 - inset, rect.y1 - inset
+	local rotate = ((opts.rotate or 0) % 360)
+	-- the drawing grid may be swapped by a 90/270 rotation
+	local swap = rotate == 90 or rotate == 270
+	local cx, cy
+	if swap then
+		cx, cy = gh, gw
+	else
+		cx, cy = gw, gh
+	end
+
+	local function map(gx, gy)
+		local u = (gx + 0.5) / gw
+		local v = (gy + 0.5) / gh
+		if rotate == 90 then
+			u, v = 1 - v, u
+		elseif rotate == 180 then
+			u, v = 1 - u, 1 - v
+		elseif rotate == 270 then
+			u, v = v, 1 - u
+		end
+		if opts.flipX then
+			u = 1 - u
+		end
+		if opts.flipY then
+			v = 1 - v
+		end
+		return x0 + u * (x1 - x0), y0 + v * (y1 - y0)
+	end
+
+	return map, cx, cy
+end
+
+-- How many brush dots fit in a rect for a given spacing (px per dot).
+function Canvas.gridFromSpacing(rect, spacing)
+	spacing = spacing or 8
+	local gw = floor(Canvas.width(rect) / spacing)
+	local gh = floor(Canvas.height(rect) / spacing)
+	if gw < 1 then
+		gw = 1
+	end
+	if gh < 1 then
+		gh = 1
+	end
+	return gw, gh
+end
+
+-- ============================================================ engine side
+
+local function playerGuiRoot()
+	local players = game:GetService("Players")
+	local plr = players.LocalPlayer
+	if not plr then
+		return nil
+	end
+	return plr:FindFirstChildOfClass("PlayerGui")
+end
+
+function Canvas.mouseLocation()
+	local uis = game:GetService("UserInputService")
+	local ok, pos = pcall(function()
+		return uis:GetMouseLocation()
+	end)
+	if ok and pos then
+		return pos.X, pos.Y
+	end
+	return 0, 0
+end
+
+function Canvas.partByName(name, parent)
+	parent = parent or workspace
+	local ok, found = pcall(function()
+		return parent:FindFirstChild(name, true)
+	end)
+	if ok and found and found:IsA("BasePart") then
+		return found
+	end
+	-- fall back to a descender scan for SurfaceGui canvases
+	local best = nil
+	local ok2 = pcall(function()
+		for _, obj in ipairs(parent:GetDescendants()) do
+			if obj:IsA("BasePart") and (obj.Name == name or (name == "" and obj.Name:lower():find("canvas"))) then
+				best = obj
+				break
+			end
+		end
+	end)
+	return ok2 and best or nil
+end
+
+-- Project a part's face that points at the camera; returns rect + axis info.
+function Canvas.rectFromPart(part, pad)
+	local cam = workspace.CurrentCamera
+	if not cam then
+		return nil, "no camera"
+	end
+	local cf = part.CFrame
+	local toCam = cam.CFrame.Position - part.Position
+	if toCam.Magnitude < 1e-3 then
+		return nil, "camera inside the canvas"
+	end
+	local d = cf:VectorToObjectSpace(toCam)
+
+	local axes = {
+		{ name = "X", dist = abs(d.X), size = part.Size.X },
+		{ name = "Y", dist = abs(d.Y), size = part.Size.Y },
+		{ name = "Z", dist = abs(d.Z), size = part.Size.Z },
+	}
+	table.sort(axes, function(a, b)
+		return a.dist > b.dist
+	end)
+	local normalAxis = axes[1]
+	local sign = 1
+	if (normalAxis.name == "X" and d.X < 0) or (normalAxis.name == "Y" and d.Y < 0) or (normalAxis.name == "Z" and d.Z < 0) then
+		sign = -1
+	end
+
+	local function unit(name)
+		if name == "X" then
+			return cf:VectorToWorldSpace(Vector3.new(1, 0, 0))
+		elseif name == "Y" then
+			return cf:VectorToWorldSpace(Vector3.new(0, 1, 0))
+		end
+		return cf:VectorToWorldSpace(Vector3.new(0, 0, 1))
+	end
+
+	local normal = unit(normalAxis.name) * sign
+	local aVec, bVec = unit(axes[2].name), unit(axes[3].name)
+	local center = part.Position + normal * (normalAxis.size / 2)
+	local ha, hb = axes[2].size / 2, axes[3].size / 2
+
+	local corners = {
+		center + aVec * ha + bVec * hb,
+		center + aVec * ha - bVec * hb,
+		center - aVec * ha - bVec * hb,
+		center - aVec * ha + bVec * hb,
+	}
+	local minX, minY, maxX, maxY = math.huge, math.huge, -math.huge, -math.huge
+	for i = 1, 4 do
+		local p, onScreen = cam:WorldToViewportPoint(corners[i])
+		if p.Z <= 0 then
+			return nil, "canvas is behind the camera"
+		end
+		minX, maxX = math.min(minX, p.X), math.max(maxX, p.X)
+		minY, maxY = math.min(minY, p.Y), math.max(maxY, p.Y)
+	end
+
+	-- orientation: does the in-plane A axis point right on screen, B axis down?
+	local pc = cam:WorldToViewportPoint(center)
+	local pa = cam:WorldToViewportPoint(center + aVec)
+	local pb = cam:WorldToViewportPoint(center + bVec)
+	local flipX = (pa.X - pc.X) < 0
+	local flipY = (pb.Y - pc.Y) > 0
+
+	local padPx = pad or 0
+	local rect = Canvas.normalize(minX + padPx, minY + padPx, maxX - padPx, maxY - padPx)
+	return rect, {
+		flipX = flipX,
+		flipY = flipY,
+		part = part,
+		face = normalAxis.name,
+		worldSize = { axes[2].size, axes[3].size },
+	}
+end
+
+return Canvas
+end)()
+
+-- ===== src/input.lua =====
+local Input = (function()
+--[[
+	input.lua — synthetic mouse input.
+
+	Backends, best first:
+	  cursor   mousemoveabs + mouse1down/mouse1up   (real cursor, works with
+	           ClickDetectors, mouse.Hit raycasts and drag-to-draw games)
+	  vim      VirtualInputManager:SendMouseButtonEvent (coords travel with the
+	           click, so hit-testing works even when the cursor does not move)
+	  relative mousemoverel + mouse1click          (last resort)
+
+	Pick one with cfg.backend = "auto" | "cursor" | "vim" | "relative".
+]]
+
+local Input = {}
+
+local unpack = table.unpack or unpack
+
+local VIM = nil
+local absMove, relMove, downFn, upFn, clickFn
+local button, extraArg = 0, 1
+
+Input.lastX, Input.lastY = nil, nil
+Input.sent = 0
+Input.holdDelay = 0
+
+local function grab(names)
+	for i = 1, #names do
+		local ok, fn = pcall(function()
+			return _G[names[i]]
+		end)
+		if ok and type(fn) == "function" then
+			return fn
+		end
+	end
+	return nil
+end
+
+local function vimCall(fnName, ...)
+	if not VIM then
+		VIM = game:GetService("VirtualInputManager")
+	end
+	local args = { ... }
+	local ok, err = pcall(function()
+		VIM[fnName](VIM, unpack(args))
+	end)
+	return ok, err
+end
+
+function Input.setup(cfg)
+	cfg = cfg or {}
+	VIM = nil
+	button = cfg.vimButton or 0
+	extraArg = cfg.vimArg6 or 1
+	Input.holdDelay = cfg.holdDelay or 0
+	absMove = grab({ "mousemoveabs", "mousemoveabsolute", "sync_mousemoveabs" })
+	relMove = grab({ "mousemoverel", "mousemover", "sync_mousemoverel" })
+	downFn = grab({ "mouse1down", "mouse1press", "mousedown", "sync_mouse1down" })
+	upFn = grab({ "mouse1up", "mouse1release", "mouseup", "sync_mouse1up" })
+	clickFn = grab({ "mouse1click", "click", "sync_mouse1click" })
+	Input.backend = cfg.backend or "auto"
+	if Input.backend == "auto" then
+		if absMove and downFn then
+			Input.backend = "cursor"
+		else
+			Input.backend = "vim"
+		end
+	end
+	if Input.backend == "cursor" and not (absMove and downFn) then
+		Input.backend = relMove and clickFn and "relative" or "vim"
+	end
+	if Input.backend == "relative" and not (relMove and clickFn) then
+		Input.backend = "vim"
+	end
+	return Input.backend
+end
+
+function Input.describe()
+	return string.format("%s (abs=%s rel=%s down=%s click=%s)", tostring(Input.backend),
+		tostring(absMove ~= nil), tostring(relMove ~= nil), tostring(downFn ~= nil), tostring(clickFn ~= nil))
+end
+
+local function vimButtonEvent(x, y, isDown)
+	local ok = vimCall("SendMouseButtonEvent", x, y, button, isDown, game, extraArg)
+	if not ok then
+		ok = vimCall("SendMouseButtonEvent", x, y, button, isDown, game)
+	end
+	if not ok then
+		-- some builds want the GUI container as the 5th argument
+		ok = vimCall("SendMouseButtonEvent", x, y, button, isDown, nil, 0)
+	end
+	return ok
+end
+
+function Input.moveTo(x, y)
+	if Input.backend == "cursor" then
+		pcall(absMove, x, y)
+	elseif Input.backend == "relative" then
+		if Input.lastX then
+			pcall(relMove, x - Input.lastX, y - Input.lastY)
+		end
+	else
+		vimCall("SendMouseMoveEvent", x, y, 0, game)
+	end
+	Input.lastX, Input.lastY = x, y
+	Input.sent = Input.sent + 1
+end
+
+function Input.press(x, y)
+	Input.moveTo(x, y)
+	if Input.backend == "cursor" then
+		pcall(downFn)
+	else
+		vimButtonEvent(x, y, true)
+	end
+end
+
+function Input.release(x, y)
+	if Input.backend == "cursor" then
+		pcall(upFn)
+	else
+		vimButtonEvent(x, y, false)
+	end
+	Input.sent = Input.sent + 1
+end
+
+function Input.click(x, y)
+	if Input.backend == "cursor" then
+		Input.moveTo(x, y)
+		pcall(downFn)
+		if Input.holdDelay and Input.holdDelay > 0 then
+			task.wait(Input.holdDelay)
+		end
+		pcall(upFn)
+	elseif Input.backend == "relative" then
+		Input.moveTo(x, y)
+		pcall(clickFn)
+	else
+		vimButtonEvent(x, y, true)
+		if Input.holdDelay and Input.holdDelay > 0 then
+			task.wait(Input.holdDelay)
+		end
+		vimButtonEvent(x, y, false)
+	end
+	Input.sent = Input.sent + 1
+end
+
+return Input
+end)()
+
+-- ===== src/loader.lua =====
+local Loader = (function()
+--[[
+	loader.lua — get pixels from anywhere.
+
+	Sources:
+	  https://...  direct image URL (or any URL the proxy can fetch)
+	  rbxassetid://123456 or 123456   an uploaded Roblox image/decal
+	  path/on/disk.png                executor workspace file (readfile)
+
+	Decoding:
+	  1. AssetService:CreateEditableImageAsync + ReadPixelsBuffer  (fast, native)
+	  2. built-in pure-Lua PNG decoder                             (no asset needed)
+]]
+
+local Loader = {}
+
+local function sniffExt(bytes)
+	if type(bytes) ~= "string" or #bytes < 8 then
+		return "png"
+	end
+	if bytes:sub(2, 4) == "PNG" then
+		return "png"
+	end
+	if bytes:byte(1) == 0xFF and bytes:byte(2) == 0xD8 then
+		return "jpg"
+	end
+	if bytes:sub(1, 4) == "RIFF" and bytes:sub(9, 12) == "WEBP" then
+		return "webp"
+	end
+	if bytes:sub(1, 3) == "GIF" then
+		return "gif"
+	end
+	return "png"
+end
+
+Loader.sniffExt = sniffExt
+
+local function packFromBuffer(buf, w, h)
+	local n = w * h
+	local R, G, B, A = {}, {}, {}, {}
+	local o = 0
+	for i = 1, n do
+		R[i] = buffer.readu8(buf, o)
+		G[i] = buffer.readu8(buf, o + 1)
+		B[i] = buffer.readu8(buf, o + 2)
+		A[i] = buffer.readu8(buf, o + 3)
+		o = o + 4
+	end
+	return { w = w, h = h, r = R, g = G, b = B, a = A }
+end
+
+-- Native decode through the engine's editable-image API.
+local function decodeWithEditableImage(bytes, ext)
+	local okAsset, AssetService = pcall(function()
+		return game:GetService("AssetService")
+	end)
+	if not okAsset or not AssetService then
+		return nil, "AssetService unavailable"
+	end
+	Exec.mkdir("image_canvas_drawer")
+	local path = string.format("image_canvas_drawer/img_%d_%d.%s", os.time(), math.random(100000, 999999), ext)
+	if not Exec.write(path, bytes) then
+		return nil, "writefile unavailable"
+	end
+	local asset = Exec.asset(path)
+	if not asset then
+		return nil, "getcustomasset unavailable"
+	end
+	local ok, image = pcall(function()
+		return AssetService:CreateEditableImageAsync(Content.fromUri(asset))
+	end)
+	if not ok or not image then
+		return nil, "CreateEditableImageAsync failed: " .. tostring(image)
+	end
+	local okRead, result = pcall(function()
+		local size = image.Size
+		local buf = image:ReadPixelsBuffer(Vector2.zero, size)
+		local packed = packFromBuffer(buf, size.X, size.Y)
+		image:Destroy()
+		return packed
+	end)
+	if not okRead then
+		pcall(function()
+			image:Destroy()
+		end)
+		return nil, "ReadPixelsBuffer failed: " .. tostring(result)
+	end
+	return result
+end
+
+local function decodePNG(bytes)
+	local ok, w, h, R, G, B, A = pcall(PNG.decode, bytes)
+	if not ok then
+		return nil, tostring(w)
+	end
+	return { w = w, h = h, r = R, g = G, b = B, a = A }
+end
+
+function Loader.decodeBytes(bytes)
+	local ext = sniffExt(bytes)
+	local img, err = decodeWithEditableImage(bytes, ext)
+	if img then
+		return img, ext .. " via EditableImage"
+	end
+	if ext == "png" then
+		local img2, err2 = decodePNG(bytes)
+		if img2 then
+			return img2, "png via built-in decoder"
+		end
+		return nil, string.format("%s; %s", tostring(err), tostring(err2))
+	end
+	return nil, string.format("%s; %s needs the EditableImage decoder — save it as PNG or set proxy = true", tostring(err), ext)
+end
+
+function Loader.fromFile(path)
+	local data = Exec.read(path)
+	if not data then
+		return nil, "cannot read file: " .. tostring(path)
+	end
+	return Loader.decodeBytes(data)
+end
+
+function Loader.proxyUrl(url, width)
+	local encoded = url
+	local ok, enc = pcall(function()
+		return game:GetService("HttpService"):UrlEncode(url)
+	end)
+	if ok then
+		encoded = enc
+	end
+	return string.format("https://images.weserv.nl/?url=%s&w=%d&output=png&cbg=ffffff", encoded, width or 1024)
+end
+
+function Loader.fromUrl(url, opts)
+	opts = opts or {}
+	local body, status = Exec.httpGet(url)
+	if not body then
+		return nil, "download failed: " .. tostring(status)
+	end
+	local img, how = Loader.decodeBytes(body)
+	if img then
+		return img, how
+	end
+	if opts.proxy ~= false then
+		local proxy = Loader.proxyUrl(url, opts.proxyWidth or 1024)
+		local okBody = Exec.httpGet(proxy)
+		if okBody then
+			local img2, how2 = Loader.decodeBytes(okBody)
+			if img2 then
+				return img2, how2 .. " via weserv proxy"
+			end
+		end
+	end
+	return nil, "decode failed: " .. tostring(how)
+end
+
+function Loader.fromAsset(id, opts)
+	local clean = tostring(id):gsub("rbxassetid://", ""):gsub("%D", "")
+	if clean == "" then
+		return nil, "bad asset id"
+	end
+	local okAsset, AssetService = pcall(function()
+		return game:GetService("AssetService")
+	end)
+	if okAsset and AssetService then
+		local ok, image = pcall(function()
+			return AssetService:CreateEditableImageAsync(Content.fromUri("rbxassetid://" .. clean))
+		end)
+		if ok and image then
+			local okRead, packed = pcall(function()
+				local size = image.Size
+				local buf = image:ReadPixelsBuffer(Vector2.zero, size)
+				local p = packFromBuffer(buf, size.X, size.Y)
+				image:Destroy()
+				return p
+			end)
+			if okRead then
+				return packed, "asset " .. clean .. " via EditableImage"
+			end
+		end
+	end
+	-- last resort: download the rendered asset through the image proxy
+	return Loader.fromUrl("https://assetdelivery.roblox.com/v1/asset/?id=" .. clean, opts)
+end
+
+function Loader.load(source, opts)
+	source = tostring(source or ""):gsub("^%s+", ""):gsub("%s+$", "")
+	if source == "" then
+		return nil, "empty image source"
+	end
+	if source:match("^https?://") then
+		return Loader.fromUrl(source, opts)
+	end
+	if source:match("^rbxassetid://") or source:match("^%d+$") then
+		return Loader.fromAsset(source, opts)
+	end
+	return Loader.fromFile(source)
+end
+
+return Loader
+end)()
+
+-- ===== src/drawer.lua =====
+local Drawer = (function()
+--[[
+	drawer.lua — turns a plan into mouse input.
+
+	Two shapes of work:
+	  dots   one click per inked cell (pixel-pen games)
+	  lines  press at the start of a run, drag to its end, release
+	         (very fast for scanline-friendly games)
+
+	Colour mode: when a palette is configured, each run first clicks its
+	on-screen swatch so per-pixel colours are possible.
+]]
+
+local Drawer = {}
+
+Drawer.state = {
+	running = false,
+	paused = false,
+	stopped = false,
+	done = 0,
+	total = 0,
+	started = 0,
+}
+
+local state = Drawer.state
+
+function Drawer.resetProgress(total)
+	state.done = 0
+	state.total = total or 0
+	state.started = os.clock()
+end
+
+function Drawer.stop()
+	state.stopped = true
+	state.running = false
+	state.paused = false
+end
+
+function Drawer.pause()
+	if state.running then
+		state.paused = true
+	end
+end
+
+function Drawer.resume()
+	state.paused = false
+end
+
+function Drawer.isRunning()
+	return state.running
+end
+
+local function sleep(cfg, tick)
+	local delay = cfg.stepDelay
+	if delay and delay > 0 then
+		task.wait(delay)
+	elseif tick % (cfg.batch or 10) == 0 then
+		task.wait()
+	end
+end
+
+local function waitWhilePaused()
+	while state.paused and not state.stopped do
+		task.wait(0.1)
+	end
+end
+
+-- cfg.palette = { { color = "#000000", x = 120, y = 340 }, ... }
+function Drawer.paletteColors(cfg)
+	local hexes = {}
+	if cfg.palette and #cfg.palette > 0 then
+		for i = 1, #cfg.palette do
+			local entry = cfg.palette[i]
+			hexes[i] = type(entry) == "table" and (entry.color or entry.hex or entry[1]) or entry
+		end
+	end
+	return hexes
+end
+
+local function planOptions(cfg)
+	local hexes = Drawer.paletteColors(cfg)
+	return {
+		gridW = cfg.gridW,
+		gridH = cfg.gridH,
+		fit = cfg.fit or "contain",
+		threshold = cfg.threshold or 0.5,
+		invert = cfg.invert,
+		edges = cfg.edges,
+		dither = cfg.dither,
+		solid = cfg.solid,
+		palette = (#hexes > 0) and hexes or nil,
+	}
+end
+
+function Drawer.buildPlan(img, cfg)
+	return Image.plan(img, planOptions(cfg))
+end
+
+local function selectColor(cfg, colorIdx, hooks)
+	if not colorIdx or not cfg.palette then
+		return
+	end
+	local entry = cfg.palette[colorIdx]
+	if type(entry) ~= "table" or not entry.x or not entry.y then
+		if not state.warnedColor then
+			state.warnedColor = true
+			if hooks and hooks.onStatus then
+				hooks.onStatus("palette entry " .. tostring(colorIdx) .. " has no screen position; drawing with the current colour")
+			end
+		end
+		return
+	end
+	Input.click(entry.x, entry.y)
+	if cfg.colorDelay and cfg.colorDelay > 0 then
+		task.wait(cfg.colorDelay)
+	end
+	if hooks and hooks.onStatus then
+		hooks.onStatus("colour " .. tostring(entry.color or colorIdx))
+	end
+end
+
+--[[
+	Draw the plan.
+
+	plan     from Drawer.buildPlan
+	mapper   Canvas.makeMapper(rect, plan.gw, plan.gh, opts)
+	cfg      mode = "dots" | "lines", stepDelay, lineSteps, passes, ...
+	hooks    onProgress(done, total, etaSeconds), onStatus(text)
+]]
+function Drawer.run(plan, mapper, cfg, hooks)
+	cfg = cfg or {}
+	hooks = hooks or {}
+	local mode = cfg.mode or "dots"
+	local passes = cfg.passes or 1
+	local lineSteps = math.max(1, cfg.lineSteps or 1)
+
+	state.running = true
+	state.stopped = false
+	state.paused = false
+	state.warnedColor = false
+	state.done = 0
+	state.total = plan.ink * passes
+	state.started = os.clock()
+
+	local tick = 0
+	local function report()
+		local elapsed = os.clock() - state.started
+		local frac = state.total > 0 and state.done / state.total or 0
+		local eta = frac > 0.01 and (elapsed / frac - elapsed) or nil
+		if hooks.onProgress then
+			hooks.onProgress(state.done, state.total, eta, elapsed)
+		end
+	end
+
+	for pass = 1, passes do
+		if state.stopped then
+			break
+		end
+		for _, run in ipairs(plan.runs) do
+			if state.stopped then
+				break
+			end
+			waitWhilePaused()
+			if run.color then
+				selectColor(cfg, run.color, hooks)
+			end
+			if mode == "lines" then
+				local sx, sy = mapper(run.x0, run.row)
+				local ex, ey = mapper(run.x1, run.row)
+				Input.press(sx, sy)
+				if lineSteps > 1 then
+					for s = 1, lineSteps do
+						local t = s / lineSteps
+						Input.moveTo(sx + (ex - sx) * t, sy + (ey - sy) * t)
+						if cfg.strokeDelay and cfg.strokeDelay > 0 then
+							task.wait(cfg.strokeDelay)
+						end
+					end
+				else
+					Input.moveTo(ex, ey)
+				end
+				Input.release(ex, ey)
+				tick = tick + 1
+				state.done = state.done + (run.x1 - run.x0 + 1)
+				sleep(cfg, tick)
+			else
+				for x = run.x0, run.x1 do
+					if state.stopped then
+						break
+					end
+					waitWhilePaused()
+					local px, py = mapper(x, run.row)
+					if cfg.clicksPerCell and cfg.clicksPerCell > 1 then
+						for _ = 1, cfg.clicksPerCell do
+							Input.click(px, py)
+						end
+					else
+						Input.click(px, py)
+					end
+					state.done = state.done + 1
+					tick = tick + 1
+					sleep(cfg, tick)
+				end
+			end
+			if hooks.onProgress and (tick % 20 == 0) then
+				report()
+			end
+		end
+	end
+
+	state.running = false
+	local elapsed = os.clock() - state.started
+	if hooks.onProgress then
+		hooks.onProgress(state.done, state.total, 0, elapsed)
+	end
+	if hooks.onStatus then
+		if state.stopped then
+			hooks.onStatus(string.format("stopped after %d/%d in %.1fs", state.done, state.total, elapsed))
+		else
+			hooks.onStatus(string.format("done: %d/%d in %.1fs", state.done, state.total, elapsed))
+		end
+	end
+	return state.done, elapsed
+end
+
+-- Ghost preview of the plan on screen with the executor's Drawing API.
+function Drawer.preview(plan, mapper, cfg)
+	if not Exec.hasDrawing() then
+		return false, "Drawing API not available"
+	end
+	Drawer.clearPreview()
+	local objects = {}
+	local limit = math.min(plan.ink, (cfg and cfg.previewLimit) or 400)
+	local skip = math.max(1, math.floor(plan.ink / limit))
+	local n = 0
+	for _, run in ipairs(plan.runs) do
+		for x = run.x0, run.x1 do
+			n = n + 1
+			if n % skip == 0 then
+				local px, py = mapper(x, run.row)
+				local sq = Drawing.new("Square")
+				sq.Position = Vector2.new(px - 2, py - 2)
+				sq.Size = Vector2.new(4, 4)
+				sq.Color = run.color and Color3.new(0, 0.7, 1) or Color3.new(0, 0.9, 0.4)
+				sq.Filled = true
+				sq.Visible = true
+				objects[#objects + 1] = sq
+				if #objects >= limit then
+					break
+				end
+			end
+		end
+		if #objects >= limit then
+			break
+		end
+	end
+	Drawer._preview = objects
+	return true, string.format("%d preview dots", #objects)
+end
+
+function Drawer.clearPreview()
+	if Drawer._preview then
+		for _, obj in ipairs(Drawer._preview) do
+			pcall(function()
+				obj:Remove()
+			end)
+		end
+	end
+	Drawer._preview = nil
+end
+
+return Drawer
+end)()
+
+-- ===== src/gui.lua =====
+local Gui = (function()
+--[[
+	gui.lua — the on-screen panel.
+
+	Small immediate-style toolkit (frame/label/button/field/toggle/slider-text)
+	plus one panel wired to the App object defined in start.lua.
+]]
+
+local Gui = {}
+
+local function new(class, props, children)
+	local obj = Instance.new(class)
+	for k, v in pairs(props or {}) do
+		obj[k] = v
+	end
+	for _, child in ipairs(children or {}) do
+		child.Parent = obj
+	end
+	return obj
+end
+
+local COL = {
+	bg = Color3.fromRGB(18, 19, 24),
+	panel = Color3.fromRGB(26, 28, 35),
+	line = Color3.fromRGB(45, 48, 58),
+	text = Color3.fromRGB(228, 231, 238),
+	dim = Color3.fromRGB(150, 156, 170),
+	accent = Color3.fromRGB(78, 158, 255),
+	good = Color3.fromRGB(74, 200, 120),
+	bad = Color3.fromRGB(235, 92, 92),
+}
+
+local function corner(obj, r)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, r or 6)
+	c.Parent = obj
+	return c
+end
+
+local function stroke(obj, color, thickness)
+	local s = Instance.new("UIStroke")
+	s.Color = color or COL.line
+	s.Thickness = thickness or 1
+	s.Parent = obj
+	return s
+end
+
+local function label(parent, text, size, pos, color, bold)
+	return new("TextLabel", {
+		Parent = parent,
+		Text = text,
+		Size = size,
+		Position = pos,
+		BackgroundTransparency = 1,
+		Font = bold and Enum.Font.GothamBold or Enum.Font.Gotham,
+		TextSize = 13,
+		TextColor3 = color or COL.text,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		RichText = true,
+	})
+end
+
+local function button(parent, text, size, pos, color, onClick)
+	local b = new("TextButton", {
+		Parent = parent,
+		Text = text,
+		Size = size,
+		Position = pos,
+		BackgroundColor3 = color or COL.panel,
+		Font = Enum.Font.GothamMedium,
+		TextSize = 13,
+		TextColor3 = COL.text,
+		AutoButtonColor = true,
+		BorderSizePixel = 0,
+	})
+	corner(b, 6)
+	stroke(b, COL.line)
+	b.MouseButton1Click:Connect(function()
+		local ok, err = pcall(onClick)
+		if not ok then
+			warn("[ImageCanvasDrawer] " .. tostring(err))
+		end
+	end)
+	return b
+end
+
+local function field(parent, text, size, pos, onCommit)
+	local f = new("TextBox", {
+		Parent = parent,
+		Text = text or "",
+		Size = size,
+		Position = pos,
+		BackgroundColor3 = Color3.fromRGB(15, 16, 20),
+		Font = Enum.Font.Code,
+		TextSize = 13,
+		TextColor3 = COL.text,
+		PlaceholderText = "",
+		TextXAlignment = Enum.TextXAlignment.Left,
+		ClearTextOnFocus = false,
+		BorderSizePixel = 0,
+	})
+	corner(f, 6)
+	stroke(f, COL.line)
+	local function commit()
+		local ok, err = pcall(onCommit, f.Text)
+		if not ok then
+			warn("[ImageCanvasDrawer] " .. tostring(err))
+		end
+	end
+	f.FocusLost:Connect(commit)
+	return f
+end
+
+local function toggle(parent, text, size, pos, initial, onChange)
+	local holder = new("TextButton", {
+		Parent = parent,
+		Text = "",
+		Size = size,
+		Position = pos,
+		BackgroundTransparency = 1,
+		AutoButtonColor = false,
+	})
+	local box = new("Frame", {
+		Parent = holder,
+		Size = UDim2.fromOffset(14, 14),
+		Position = UDim2.fromOffset(0, 1),
+		BackgroundColor3 = initial and COL.accent or Color3.fromRGB(40, 43, 52),
+		BorderSizePixel = 0,
+	})
+	corner(box, 4)
+	stroke(box, COL.line)
+	label(holder, text, UDim2.new(1, -20, 1, 0), UDim2.fromOffset(20, 0), COL.text)
+	local value = initial and true or false
+	holder.MouseButton1Click:Connect(function()
+		value = not value
+		box.BackgroundColor3 = value and COL.accent or Color3.fromRGB(40, 43, 52)
+		local ok, err = pcall(onChange, value)
+		if not ok then
+			warn("[ImageCanvasDrawer] " .. tostring(err))
+		end
+	end)
+	return holder, function()
+		return value
+	end
+end
+
+function Gui.mount(app)
+	local playerGui = app.guiParent()
+	local gui = new("ScreenGui", {
+		Name = "ImageCanvasDrawer",
+		ResetOnSpawn = false,
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+		IgnoreGuiInset = true,
+		DisplayOrder = 90,
+	})
+	gui.Parent = playerGui
+
+	local root = new("Frame", {
+		Parent = gui,
+		Size = UDim2.fromOffset(398, 560),
+		Position = UDim2.fromOffset(60, 80),
+		BackgroundColor3 = COL.bg,
+		BorderSizePixel = 0,
+		Active = true,
+	})
+	corner(root, 10)
+	stroke(root, COL.line)
+
+	local title = new("Frame", {
+		Parent = root,
+		Size = UDim2.new(1, 0, 0, 36),
+		BackgroundColor3 = COL.panel,
+		BorderSizePixel = 0,
+	})
+	corner(title, 10)
+	label(title, "  Image Canvas Drawer", UDim2.new(1, -90, 1, 0), UDim2.fromOffset(10, 0), COL.text, true)
+	local closeBtn = button(title, "×", UDim2.fromOffset(26, 26), UDim2.new(1, -32, 0, 5), Color3.fromRGB(52, 34, 38), function()
+		Drawer.stop()
+		Drawer.clearPreview()
+		app.saveConfig()
+		gui:Destroy()
+	end)
+	closeBtn.TextColor3 = COL.bad
+
+	-- drag
+	local dragging, dragStart, startPos = false, nil, nil
+	title.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			dragging = true
+			dragStart = input.Position
+			startPos = root.Position
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					dragging = false
+				end
+			end)
+		end
+	end)
+	app.inputService().InputChanged:Connect(function(input)
+		if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+			local delta = input.Position - dragStart
+			root.Position = UDim2.new(
+				startPos.X.Scale, startPos.X.Offset + delta.X,
+				startPos.Y.Scale, startPos.Y.Offset + delta.Y
+			)
+		end
+	end)
+
+	local y = 44
+	local function row(h)
+		local frame = new("Frame", {
+			Parent = root,
+			Size = UDim2.new(1, -24, 0, h),
+			Position = UDim2.fromOffset(12, y),
+			BackgroundTransparency = 1,
+		})
+		y = y + h + 4
+		return frame
+	end
+
+	-- image source ------------------------------------------------------------
+	local srcRow = row(30)
+	app.srcField = field(srcRow, app.cfg.image, UDim2.new(1, -96, 0, 26), UDim2.fromOffset(0, 2), function(text)
+		app.cfg.image = text
+	end)
+	button(srcRow, "Load", UDim2.fromOffset(60, 26), UDim2.new(1, -66, 0, 2), COL.accent, function()
+		app.loadImage(app.srcField.Text)
+	end)
+	button(srcRow, "Fit", UDim2.fromOffset(28, 26), UDim2.new(1, -30, 0, 2), COL.panel, function()
+		app.cfg.gridLocked = false
+		app.applySpacing()
+	end)
+
+	-- canvas target -----------------------------------------------------------
+	local canvasRow = row(30)
+	app.partField = field(canvasRow, app.cfg.partName, UDim2.new(1, -160, 0, 26), UDim2.fromOffset(0, 2), function(text)
+		app.cfg.partName = text
+	end)
+	button(canvasRow, "Auto part", UDim2.fromOffset(76, 26), UDim2.new(1, -156, 0, 2), COL.panel, function()
+		app.autoDetect()
+	end)
+	button(canvasRow, "TL", UDim2.fromOffset(34, 26), UDim2.new(1, -74, 0, 2), COL.panel, function()
+		app.pickCorner("tl")
+	end)
+	button(canvasRow, "BR", UDim2.fromOffset(34, 26), UDim2.new(1, -36, 0, 2), COL.panel, function()
+		app.pickCorner("br")
+	end)
+
+	-- grid / style ------------------------------------------------------------
+	local gridRow = row(30)
+	label(gridRow, "Grid", UDim2.fromOffset(34, 26), UDim2.fromOffset(0, 6), COL.dim)
+	app.gridWField = field(gridRow, tostring(app.cfg.gridW or 0), UDim2.fromOffset(52, 26), UDim2.fromOffset(36, 2), function(t)
+		app.cfg.gridW = tonumber(t) or nil
+		app.cfg.gridLocked = true
+	end)
+	app.gridHField = field(gridRow, tostring(app.cfg.gridH or 0), UDim2.fromOffset(52, 26), UDim2.fromOffset(94, 2), function(t)
+		app.cfg.gridH = tonumber(t) or nil
+		app.cfg.gridLocked = true
+	end)
+	label(gridRow, "spacing", UDim2.fromOffset(54, 26), UDim2.fromOffset(152, 6), COL.dim)
+	app.spacingField = field(gridRow, tostring(app.cfg.spacing or 8), UDim2.fromOffset(44, 26), UDim2.fromOffset(206, 2), function(t)
+		app.cfg.spacing = tonumber(t) or 8
+		app.cfg.gridLocked = false
+		app.applySpacing()
+	end)
+	app.planBtn = button(gridRow, "Plan", UDim2.fromOffset(96, 26), UDim2.fromOffset(258, 2), COL.panel, function()
+		app.makePlan()
+	end)
+
+	local styleRow = row(30)
+	app.modeBtn = button(styleRow, "Mode: " .. (app.cfg.mode or "dots"), UDim2.fromOffset(112, 26), UDim2.fromOffset(0, 2), COL.panel, function()
+		app.cfg.mode = (app.cfg.mode == "lines") and "dots" or "lines"
+		app.modeBtn.Text = "Mode: " .. app.cfg.mode
+	end)
+	label(styleRow, "delay", UDim2.fromOffset(38, 26), UDim2.fromOffset(118, 6), COL.dim)
+	app.delayField = field(styleRow, tostring(app.cfg.stepDelay or 0.01), UDim2.fromOffset(52, 26), UDim2.fromOffset(158, 2), function(t)
+		app.cfg.stepDelay = tonumber(t) or 0
+	end)
+	label(styleRow, "steps", UDim2.fromOffset(38, 26), UDim2.fromOffset(214, 6), COL.dim)
+	app.stepsField = field(styleRow, tostring(app.cfg.lineSteps or 1), UDim2.fromOffset(40, 26), UDim2.fromOffset(252, 2), function(t)
+		app.cfg.lineSteps = tonumber(t) or 1
+	end)
+	app.thresholdField = field(styleRow, tostring(app.cfg.threshold or 0.5), UDim2.fromOffset(46, 26), UDim2.fromOffset(300, 2), function(t)
+		app.cfg.threshold = tonumber(t) or 0.5
+	end)
+	label(styleRow, "thr", UDim2.fromOffset(26, 26), UDim2.fromOffset(348, 6), COL.dim)
+
+	local toggleRow = row(30)
+	toggle(toggleRow, "invert", UDim2.fromOffset(78, 26), UDim2.fromOffset(0, 2), app.cfg.invert, function(v)
+		app.cfg.invert = v
+	end)
+	toggle(toggleRow, "edges", UDim2.fromOffset(78, 26), UDim2.fromOffset(82, 2), app.cfg.edges, function(v)
+		app.cfg.edges = v
+	end)
+	toggle(toggleRow, "dither", UDim2.fromOffset(78, 26), UDim2.fromOffset(164, 2), app.cfg.dither, function(v)
+		app.cfg.dither = v
+	end)
+	toggle(toggleRow, "rotate90", UDim2.fromOffset(90, 26), UDim2.fromOffset(248, 2), app.cfg.rotate == 90, function(v)
+		app.cfg.rotate = v and 90 or 0
+		app.refreshMapper()
+	end)
+
+	local flipRow = row(30)
+	toggle(flipRow, "flip X", UDim2.fromOffset(78, 26), UDim2.fromOffset(0, 2), app.cfg.flipX, function(v)
+		app.cfg.flipX = v
+		app.refreshMapper()
+	end)
+	toggle(flipRow, "flip Y", UDim2.fromOffset(78, 26), UDim2.fromOffset(82, 2), app.cfg.flipY, function(v)
+		app.cfg.flipY = v
+		app.refreshMapper()
+	end)
+	toggle(flipRow, "preview", UDim2.fromOffset(86, 26), UDim2.fromOffset(164, 2), true, function(v)
+		if v then
+			app.preview()
+		else
+			Drawer.clearPreview()
+		end
+	end)
+	button(flipRow, "inset +", UDim2.fromOffset(62, 26), UDim2.fromOffset(258, 2), COL.panel, function()
+		app.cfg.inset = (app.cfg.inset or 0) + 2
+		app.refreshMapper()
+		app.setStatus("inset " .. tostring(app.cfg.inset) .. "px")
+	end)
+
+	-- actions -----------------------------------------------------------------
+	local actionRow = row(34)
+	app.startBtn = button(actionRow, "Start drawing", UDim2.fromOffset(140, 30), UDim2.fromOffset(0, 2), COL.good, function()
+		app.start()
+	end)
+	app.pauseBtn = button(actionRow, "Pause", UDim2.fromOffset(80, 30), UDim2.fromOffset(146, 2), COL.panel, function()
+		if Drawer.state.paused then
+			Drawer.resume()
+			app.pauseBtn.Text = "Pause"
+		else
+			Drawer.pause()
+			app.pauseBtn.Text = "Resume"
+		end
+	end)
+	app.stopBtn = button(actionRow, "Stop", UDim2.fromOffset(70, 30), UDim2.fromOffset(232, 2), Color3.fromRGB(52, 34, 38), function()
+		Drawer.stop()
+		app.pauseBtn.Text = "Pause"
+	end)
+	button(actionRow, "Hide", UDim2.fromOffset(58, 30), UDim2.fromOffset(306, 2), COL.panel, function()
+		gui.Enabled = false
+	end)
+
+	-- status ------------------------------------------------------------------
+	app.progressBg = new("Frame", {
+		Parent = root,
+		Size = UDim2.new(1, -24, 0, 8),
+		Position = UDim2.fromOffset(12, y + 4),
+		BackgroundColor3 = Color3.fromRGB(35, 37, 45),
+		BorderSizePixel = 0,
+	})
+	corner(app.progressBg, 4)
+	app.progressFill = new("Frame", {
+		Parent = app.progressBg,
+		Size = UDim2.new(0, 0, 1, 0),
+		BackgroundColor3 = COL.accent,
+		BorderSizePixel = 0,
+	})
+	corner(app.progressFill, 4)
+	y = y + 16
+
+	app.statusLabel = label(root, "ready — " .. tostring(app.cfg.image or ""), UDim2.new(1, -24, 0, 20), UDim2.fromOffset(12, y), COL.dim)
+	y = y + 22
+
+	app.logBox = new("ScrollingFrame", {
+		Parent = root,
+		Size = UDim2.new(1, -24, 1, -(y + 8)),
+		Position = UDim2.fromOffset(12, y),
+		BackgroundColor3 = Color3.fromRGB(15, 16, 20),
+		BorderSizePixel = 0,
+		ScrollBarThickness = 3,
+		CanvasSize = UDim2.new(0, 0, 0, 0),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+	})
+	corner(app.logBox, 6)
+	stroke(app.logBox, COL.line)
+	local layout = new("UIListLayout", {
+		Parent = app.logBox,
+		Padding = UDim.new(0, 1),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+	})
+	local padding = new("UIPadding", {
+		Parent = app.logBox,
+		PaddingLeft = UDim.new(0, 6),
+		PaddingTop = UDim.new(0, 4),
+		PaddingRight = UDim.new(0, 6),
+		PaddingBottom = UDim.new(0, 4),
+	})
+
+	local counter = 0
+	function app.log(text, color)
+		counter = counter + 1
+		local line = label(app.logBox, tostring(text), UDim2.new(1, -12, 0, 15), UDim2.fromOffset(0, 0), color or COL.dim)
+		line.LayoutOrder = counter
+		line.TextSize = 12
+		return line
+	end
+
+	function app.setStatus(text, color)
+		app.statusLabel.Text = tostring(text)
+		app.statusLabel.TextColor3 = color or COL.dim
+	end
+
+	function app.setProgress(frac)
+		frac = math.clamp(frac or 0, 0, 1)
+		app.progressFill.Size = UDim2.new(frac, 0, 1, 0)
+	end
+
+	app.toggleVisibility = function()
+		gui.Enabled = not gui.Enabled
+	end
+
+	app.destroy = function()
+		Drawer.stop()
+		Drawer.clearPreview()
+		app.saveConfig()
+		gui:Destroy()
+	end
+
+	app.log("loaded on " .. Exec.identify(), COL.dim)
+	app.log("input backend: " .. Input.describe(), COL.dim)
+	return gui
+end
+
+Gui.COL = COL
+
+return Gui
+end)()
+
+-- ===== src/start.lua =====
+local App = (function()
+--[[
+	start.lua — wiring: config, hotkeys, App object, bootstrap.
+]]
+
+local COL = Gui.COL
+
+local function deepCopy(t)
+	local out = {}
+	for k, v in pairs(t or {}) do
+		if type(v) == "table" then
+			out[k] = deepCopy(v)
+		else
+			out[k] = v
+		end
+	end
+	return out
+end
+
+local DEFAULTS = {
+	image = "",
+	partName = "Canvas",
+	gridW = 0,
+	gridH = 0,
+	gridLocked = false,
+	spacing = 8,
+	mode = "dots",
+	stepDelay = 0.01,
+	holdDelay = 0,
+	strokeDelay = 0.004,
+	lineSteps = 1,
+	threshold = 0.5,
+	invert = false,
+	edges = false,
+	dither = false,
+	solid = false,
+	rotate = 0,
+	flipX = false,
+	flipY = false,
+	inset = 0,
+	backend = "auto",
+	vimButton = 0,
+	vimArg6 = 1,
+	clicksPerCell = 1,
+	passes = 1,
+	proxy = true,
+	proxyWidth = 1024,
+	palette = nil,
+	autoload = false,
+	previewLimit = 400,
+}
+
+local CONFIG_PATH = "image_canvas_drawer/config.json"
+
+local App = {
+	cfg = deepCopy(DEFAULTS),
+	img = nil,
+	plan = nil,
+	rect = nil,
+	mapper = nil,
+	meta = nil,
+	loaded = false,
+}
+
+local function JSON()
+	local ok, svc = pcall(function()
+		return game:GetService("HttpService")
+	end)
+	if ok then
+		return svc
+	end
+	return nil
+end
+
+function App.guiParent()
+	local ok, hui = pcall(function()
+		return gethui and gethui() or nil
+	end)
+	if ok and hui then
+		return hui
+	end
+	local okCore, core = pcall(function()
+		return game:GetService("CoreGui")
+	end)
+	if okCore and core then
+		return core
+	end
+	return game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui")
+end
+
+function App.inputService()
+	return game:GetService("UserInputService")
+end
+
+function App.saveConfig()
+	local json = JSON()
+	if not json then
+		return
+	end
+	local ok, encoded = pcall(function()
+		return json:JSONEncode(App.cfg)
+	end)
+	if ok then
+		pcall(function()
+			Exec.mkdir("image_canvas_drawer")
+			Exec.write(CONFIG_PATH, encoded)
+		end)
+	end
+end
+
+function App.loadConfig()
+	local data = Exec.read(CONFIG_PATH)
+	if not data then
+		return
+	end
+	local json = JSON()
+	if not json then
+		return
+	end
+	local ok, decoded = pcall(function()
+		return json:JSONDecode(data)
+	end)
+	if ok and type(decoded) == "table" then
+		for k, v in pairs(decoded) do
+			if DEFAULTS[k] ~= nil or k == "palette" then
+				App.cfg[k] = v
+			end
+		end
+	end
+end
+
+function App.refreshMapper()
+	if not App.rect then
+		return nil
+	end
+	if not App.plan then
+		return nil
+	end
+	App.mapper = Canvas.makeMapper(App.rect, App.plan.gw, App.plan.gh, {
+		rotate = App.cfg.rotate,
+		flipX = App.cfg.flipX,
+		flipY = App.cfg.flipY,
+		inset = App.cfg.inset,
+	})
+	return App.mapper
+end
+
+function App.overlay()
+	local ok = pcall(function()
+		if App._overlay and App._overlay.Parent then
+			App._overlay.Parent = nil
+		end
+		if not App.rect then
+			return
+		end
+		local gui = App._overlayGui
+		if not gui then
+			gui = Instance.new("ScreenGui")
+			gui.Name = "ImageCanvasDrawerRect"
+			gui.ResetOnSpawn = false
+			gui.IgnoreGuiInset = true
+			gui.DisplayOrder = 80
+			gui.Parent = App.guiParent()
+			App._overlayGui = gui
+		end
+		local frame = Instance.new("Frame")
+		frame.Name = "Target"
+		frame.BackgroundTransparency = 1
+		frame.Position = UDim2.fromOffset(App.rect.x0, App.rect.y0)
+		frame.Size = UDim2.fromOffset(math.max(1, App.rect.x1 - App.rect.x0), math.max(1, App.rect.y1 - App.rect.y0))
+		frame.Parent = gui
+		local stroke = Instance.new("UIStroke")
+		stroke.Color = Color3.fromRGB(78, 158, 255)
+		stroke.Thickness = 2
+		stroke.Parent = frame
+		App._overlay = frame
+	end)
+	return ok
+end
+
+function App.setRect(rect, meta)
+	App.rect = rect
+	App.meta = meta
+	local fmt = string.format("rect %dx%d px", math.floor(Canvas.width(rect)), math.floor(Canvas.height(rect)))
+	if meta then
+		if meta.face then
+			fmt = fmt .. " face " .. meta.face
+		end
+		App.cfg.flipX = meta.flipX or App.cfg.flipX
+		App.cfg.flipY = meta.flipY or App.cfg.flipY
+	end
+	App.setStatus(fmt, COL.good)
+	App.log(fmt, COL.dim)
+	App.refreshMapper()
+	App.overlay()
+end
+
+function App.applySpacing()
+	if not App.rect or App.cfg.gridLocked then
+		return
+	end
+	local gw, gh = Canvas.gridFromSpacing(App.rect, App.cfg.spacing or 8)
+	App.cfg.gridW, App.cfg.gridH = gw, gh
+	if App.gridWField then
+		App.gridWField.Text = tostring(gw)
+	end
+	if App.gridHField then
+		App.gridHField.Text = tostring(gh)
+	end
+	App.preview()
+end
+
+function App.loadImage(source)
+	source = source or App.cfg.image
+	if not source or source == "" then
+		App.setStatus("no image source", COL.bad)
+		return
+	end
+	App.cfg.image = source
+	App.setStatus("loading " .. source .. " …")
+	App.log("load: " .. tostring(source), COL.text)
+	task.spawn(function()
+		local okLoad, img, how = pcall(Loader.load, source, { proxy = App.cfg.proxy, proxyWidth = App.cfg.proxyWidth })
+		if not okLoad then
+			img, how = nil, tostring(img)
+		end
+		if not img then
+			App.setStatus("load failed: " .. tostring(how), COL.bad)
+			App.log("load failed: " .. tostring(how), COL.bad)
+			return
+		end
+		App.img = img
+		App.loaded = true
+		App.plan = nil
+		App.setStatus(string.format("image %dx%d (%s)", img.w, img.h, tostring(how)), COL.good)
+		App.log(string.format("image %dx%d via %s", img.w, img.h, tostring(how)), COL.dim)
+		App.makePlan(true)
+	end)
+end
+
+function App.makePlan(quiet)
+	if not App.img then
+		App.setStatus("load an image first", COL.bad)
+		return nil
+	end
+	if not App.rect then
+		App.autoDetect()
+	end
+	if not App.rect then
+		App.setStatus("set the canvas area first (Auto part / TL+BR)", COL.bad)
+		return nil
+	end
+	local ok, plan = pcall(Drawer.buildPlan, App.img, App.cfg)
+	if not ok then
+		App.setStatus("plan failed: " .. tostring(plan), COL.bad)
+		App.log("plan failed: " .. tostring(plan), COL.bad)
+		return nil
+	end
+	App.plan = plan
+	App.cfg.gridW, App.cfg.gridH = plan.gw, plan.gh
+	if App.gridWField then
+		App.gridWField.Text = tostring(plan.gw)
+	end
+	if App.gridHField then
+		App.gridHField.Text = tostring(plan.gh)
+	end
+	App.refreshMapper()
+	local msg = string.format("plan %dx%d, %d/%d cells inked (%d runs)", plan.gw, plan.gh, plan.ink, plan.total, #plan.runs)
+	App.log(msg, COL.dim)
+	if not quiet then
+		App.setStatus(msg, COL.text)
+	end
+	App.preview()
+	return plan
+end
+
+function App.autoDetect()
+	local part = Canvas.partByName(App.cfg.partName or "Canvas")
+	if not part then
+		App.setStatus("no part named '" .. tostring(App.cfg.partName) .. "' found", COL.bad)
+		return
+	end
+	local rect, meta = Canvas.rectFromPart(part)
+	if not rect then
+		App.setStatus("cannot project " .. tostring(part) .. ": " .. tostring(meta), COL.bad)
+		return
+	end
+	App.setRect(rect, meta)
+	App.applySpacing()
+	App.log("auto-detected " .. part:GetFullName(), COL.good)
+end
+
+function App.pickCorner(which)
+	App.picking = which
+	App.setStatus("click the " .. (which == "tl" and "top-left" or "bottom-right") .. " corner of the canvas", COL.accent)
+end
+
+local function installPicker()
+	local uis = App.inputService()
+	uis.InputBegan:Connect(function(input, processed)
+		if not App.picking then
+			return
+		end
+		if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
+			return
+		end
+		local x, y = Canvas.mouseLocation()
+		if App.picking == "tl" then
+			App.tl = { x = x, y = y }
+		else
+			App.tl = App.tl or { x = x - 200, y = y - 200 }
+			App.br = { x = x, y = y }
+		end
+		local which = App.picking
+		App.picking = nil
+		if App.tl and App.br then
+			local rect = Canvas.normalize(App.tl.x, App.tl.y, App.br.x, App.br.y)
+			App.tl, App.br = nil, nil
+			App.setRect(rect, nil)
+			App.applySpacing()
+		else
+			App.setStatus(which .. " set at " .. tostring(x) .. "," .. tostring(y), COL.dim)
+		end
+	end)
+end
+
+function App.preview()
+	if not App.plan or not App.rect then
+		return
+	end
+	App.refreshMapper()
+	if not App.mapper then
+		return
+	end
+	local ok, msg = Drawer.preview(App.plan, App.mapper, App.cfg)
+	if not ok then
+		App.log("preview: " .. tostring(msg), COL.dim)
+	end
+end
+
+function App.start()
+	if Drawer.isRunning() then
+		App.setStatus("already drawing", COL.bad)
+		return
+	end
+	if not App.plan then
+		App.makePlan(true)
+	end
+	if not App.plan or not App.rect then
+		App.setStatus("load an image and set the canvas rect first", COL.bad)
+		return
+	end
+	local mapper = App.refreshMapper()
+	if not mapper then
+		App.setStatus("no mapper — set the canvas rect", COL.bad)
+		return
+	end
+	Input.setup(App.cfg)
+	App.log("start (" .. tostring(App.cfg.mode) .. ", backend " .. Input.describe() .. ")", COL.good)
+	App.setProgress(0)
+	task.spawn(function()
+		local ok, err = pcall(Drawer.run, App.plan, mapper, App.cfg, {
+			onProgress = function(done, total, eta, elapsed)
+				App.setProgress(total > 0 and done / total or 0)
+				if eta and eta > 0 then
+					App.setStatus(string.format("%d/%d  %.0fs left", done, total, eta), COL.text)
+				else
+					App.setStatus(string.format("%d/%d  %.1fs", done, total, elapsed or 0), COL.text)
+				end
+			end,
+			onStatus = function(text)
+				App.setStatus(text, COL.dim)
+				App.log(text, COL.dim)
+			end,
+		})
+		if not ok then
+			App.setStatus("draw error: " .. tostring(err), COL.bad)
+			App.log("draw error: " .. tostring(err), COL.bad)
+		end
+	end)
+end
+
+function App.stop()
+	Drawer.stop()
+	App.setStatus("stopped", COL.bad)
+end
+
+function App.installHotkeys()
+	local uis = App.inputService()
+	uis.InputBegan:Connect(function(input, processed)
+		if processed then
+			return
+		end
+		local focused = false
+		pcall(function()
+			focused = uis:GetFocusedTextBox() ~= nil
+		end)
+		if focused then
+			return
+		end
+		local key = input.KeyCode
+		if key == Enum.KeyCode.RightShift then
+			App.toggleVisibility()
+		elseif key == Enum.KeyCode.P then
+			if Drawer.state.paused then
+				Drawer.resume()
+			else
+				Drawer.pause()
+			end
+		elseif key == Enum.KeyCode.V then
+			Drawer.stop()
+		end
+	end)
+end
+
+-- ============================================================ bootstrap
+
+local function bootstrap()
+	local ok, err = pcall(function()
+		App.loadConfig()
+		Exec.setup()
+		Input.setup(App.cfg)
+		Gui.mount(App)
+		installPicker()
+		App.installHotkeys()
+		local genv = rawget(_G, "getgenv")
+		if type(genv) == "function" then
+			genv().ImageCanvasDrawer = App
+		end
+		App.log("RightShift hide/show · P pause · V stop", COL.dim)
+		if App.cfg.autoload and App.cfg.image ~= "" then
+			App.loadImage(App.cfg.image)
+		end
+	end)
+	if not ok then
+		warn("[ImageCanvasDrawer] " .. tostring(err))
+		pcall(function()
+			Exec.notify("Image Canvas Drawer failed: " .. tostring(err))
+		end)
+	end
+end
+
+if not App.__booted then
+	App.__booted = true
+	bootstrap()
+end
+
+return App
+end)()

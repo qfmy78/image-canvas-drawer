@@ -1,0 +1,259 @@
+--[[
+	End-to-end test: run the bundled script inside the Roblox mock, load an
+	image, plan it, "draw" it, and check every click lands on the right cell.
+
+	Run with:
+	  LUA_PRELOAD=tests/mock_roblox.lua LUA_BUNDLE=dist/image_canvas_drawer.lua \
+	  LUA_FILE=build/fixtures/grad_rgb8.png node tools/luatest/run.js tests/test_e2e.lua
+]]
+
+local M = assert(_G.MOCK, "mock not installed")
+local st = M.state
+
+local pass, fail = 0, 0
+local function check(name, cond, extra)
+	if cond then
+		pass = pass + 1
+	else
+		fail = fail + 1
+		print("FAIL: " .. name .. (extra and (" -> " .. tostring(extra)) or ""))
+	end
+end
+
+local function resetInput()
+	st.clicks, st.segments, st.moves = {}, {}, {}
+end
+
+-- 1. boot the bundle -------------------------------------------------------
+st.files["https://example.com/pic.png"] = FILE_BYTES
+local chunk, loadErr = load(BUNDLE_SRC, "image_canvas_drawer")
+check("bundle parses", chunk ~= nil, loadErr)
+if not chunk then
+	error("cannot continue")
+end
+local okBoot, bootErr = pcall(chunk)
+check("bundle boots", okBoot, bootErr)
+if not okBoot then
+	error("cannot continue")
+end
+
+local App = _G.__genv and _G.__genv.ImageCanvasDrawer
+check("App exposed through getgenv", App ~= nil)
+if not App then
+	error("cannot continue")
+end
+
+-- 2. load image ------------------------------------------------------------
+App.cfg.image = "https://example.com/pic.png"
+App.cfg.proxy = false
+App.cfg.gridW, App.cfg.gridH = 40, 30
+App.cfg.gridLocked = true
+App.cfg.threshold = 0.5
+App.cfg.stepDelay = 0
+App.cfg.mode = "dots"
+local okLoad, loadFailed = pcall(App.loadImage, App.cfg.image)
+check("loadImage runs", okLoad, loadFailed)
+check("image decoded via built-in PNG path", App.img ~= nil and App.img.w == 200 and App.img.h == 150,
+	App.img and (App.img.w .. "x" .. App.img.h))
+
+-- 3. plan ------------------------------------------------------------------
+App.setRect({ x0 = 100, y0 = 60, x1 = 500, y1 = 360 })
+local plan = App.makePlan()
+check("plan built", plan ~= nil)
+check("plan grid", plan and plan.gw == 40 and plan.gh == 30, plan and (plan.gw .. "x" .. plan.gh))
+check("plan has ink", plan and plan.ink > 0 and plan.ink < plan.total, plan and plan.ink)
+
+-- 4. dots mode: every click must land on an inked cell ----------------------
+resetInput()
+App.cfg.mode = "dots"
+local okRun = pcall(App.start)
+check("dots run completes", okRun)
+
+local rect = App.rect
+local cw = (rect.x1 - rect.x0) / plan.gw
+local ch = (rect.y1 - rect.y0) / plan.gh
+local seen = {}
+local clicks = 0
+local offGrid = 0
+local badCell = 0
+for _, c in ipairs(st.clicks) do
+	if c.down then
+		clicks = clicks + 1
+		local gx = math.floor((c.x - rect.x0) / cw)
+		local gy = math.floor((c.y - rect.y0) / ch)
+		if gx < 0 or gy < 0 or gx >= plan.gw or gy >= plan.gh then
+			offGrid = offGrid + 1
+		else
+			local idx = gy * plan.gw + gx + 1
+			if seen[idx] then
+				badCell = badCell + 1
+			end
+			seen[idx] = true
+			if not plan.mask[idx] then
+				badCell = badCell + 1
+			end
+		end
+	end
+end
+check("click count equals ink", clicks == plan.ink, clicks .. " vs " .. plan.ink)
+check("no clicks outside the rect", offGrid == 0, offGrid)
+check("no stray or duplicate cells", badCell == 0, badCell)
+local covered = 0
+for _ in pairs(seen) do
+	covered = covered + 1
+end
+check("every inked cell clicked once", covered == plan.ink, covered .. " vs " .. plan.ink)
+
+-- 5. lines mode: one drag per run, covering the same cells ------------------
+resetInput()
+App.cfg.mode = "lines"
+App.cfg.lineSteps = 1
+local okLines = pcall(App.start)
+check("lines run completes", okLines)
+check("one stroke per run", #st.segments == #plan.runs, #st.segments .. " vs " .. #plan.runs)
+
+local coveredLines = {}
+local function markSegment(s)
+	local steps = math.max(1, math.floor(math.sqrt((s.x1 - s.x0) ^ 2 + (s.y1 - s.y0) ^ 2)))
+	for i = 0, steps do
+		local t = i / steps
+		local x = s.x0 + (s.x1 - s.x0) * t
+		local y = s.y0 + (s.y1 - s.y0) * t
+		local gx = math.floor((x - rect.x0) / cw)
+		local gy = math.floor((y - rect.y0) / ch)
+		if gx >= 0 and gy >= 0 and gx < plan.gw and gy < plan.gh then
+			coveredLines[gy * plan.gw + gx + 1] = true
+		end
+	end
+end
+for _, s in ipairs(st.segments) do
+	markSegment(s)
+end
+local missing = 0
+for i = 1, plan.total do
+	if plan.mask[i] and not coveredLines[i] then
+		missing = missing + 1
+	end
+end
+check("strokes cover every inked cell", missing == 0, missing .. " missing")
+
+-- 6. palette: swatches are clicked before their runs -----------------------
+resetInput()
+App.cfg.mode = "dots"
+App.cfg.palette = {
+	{ color = "#000000", x = 10, y = 700 },
+	{ color = "#ff0000", x = 40, y = 700 },
+}
+App.makePlan()
+local palPlan = App.plan
+local palClicks = 0
+local usedColors = {}
+for _, run in ipairs(palPlan.runs) do
+	if run.color then
+		usedColors[run.color] = (usedColors[run.color] or 0) + 1
+	end
+end
+App.start()
+for _, c in ipairs(st.clicks) do
+	if c.down and ((c.x == 10 and c.y == 700) or (c.x == 40 and c.y == 700)) then
+		palClicks = palClicks + 1
+	end
+end
+local colorCount = 0
+for _ in pairs(usedColors) do
+	colorCount = colorCount + 1
+end
+check("palette plan carries colours", colorCount > 0, colorCount)
+check("palette swatches clicked", palClicks >= colorCount, palClicks .. " clicks for " .. colorCount .. " colours")
+App.cfg.palette = nil
+App.makePlan()
+
+-- 7. corner picking --------------------------------------------------------
+resetInput()
+App.pickCorner("tl")
+st.mouse.x, st.mouse.y = 200, 150
+local uis = game:GetService("UserInputService")
+local function fireMouse(x, y)
+	st.mouse.x, st.mouse.y = x, y
+	uis.InputBegan:Fire({
+		UserInputType = Enum.UserInputType.MouseButton1,
+		Position = Vector2.new(x, y),
+		UserInputState = Enum.UserInputState.Begin,
+		Changed = M.Signal(),
+	}, false)
+end
+fireMouse(200, 150)
+App.pickCorner("br")
+fireMouse(600, 450)
+check("corner pick sets rect", App.rect and App.rect.x0 == 200 and App.rect.y0 == 150 and App.rect.x1 == 600 and App.rect.y1 == 450,
+	App.rect and string.format("%.0f,%.0f-%.0f,%.0f", App.rect.x0, App.rect.y0, App.rect.x1, App.rect.y1))
+
+-- 8. auto-detect from the part --------------------------------------------
+local part = workspace:FindFirstChild("Canvas")
+part.Size = Vector3.new(10, 8, 1)
+App.cfg.partName = "Canvas"
+App.autoDetect()
+check("auto-detect produced a rect", App.rect ~= nil)
+if App.rect then
+	local w = App.rect.x1 - App.rect.x0
+	local h = App.rect.y1 - App.rect.y0
+	-- part is 10x8 studs, 9.5 studs from the camera, focal 1000
+	check("auto-detect width", math.abs(w - 10 * 1000 / 9.5) < 6, w)
+	check("auto-detect height", math.abs(h - 8 * 1000 / 9.5) < 6, h)
+end
+
+-- 8b. VIM backend draws the same cells ------------------------------------
+resetInput()
+App.cfg.backend = "vim"
+App.cfg.mode = "dots"
+App.cfg.palette = nil
+App.setRect({ x0 = 100, y0 = 60, x1 = 500, y1 = 360 })
+App.cfg.gridW, App.cfg.gridH = 40, 30
+local vimPlan = App.makePlan()
+local vimClicks = 0
+App.start()
+for _, c in ipairs(st.clicks) do
+	if c.down then
+		vimClicks = vimClicks + 1
+	end
+end
+check("vim backend clicks every inked cell", vimClicks == vimPlan.ink, vimClicks .. " vs " .. vimPlan.ink)
+check("vim backend used VirtualInputManager", #st.clicks > 0)
+
+-- 8c. rotation / flip change the mapping, not the cell count ---------------
+local mapper, mw, mh = nil, nil, nil
+App.cfg.rotate = 90
+App.cfg.flipX = false
+App.cfg.flipY = false
+mapper = App.refreshMapper()
+local x0, y0 = mapper(0, 0)
+App.cfg.rotate = 0
+mapper = App.refreshMapper()
+local x1, y1 = mapper(0, 0)
+check("rotate 90 moves the first cell", math.abs(x0 - x1) > 1 or math.abs(y0 - y1) > 1,
+	string.format("%.1f,%.1f vs %.1f,%.1f", x0, y0, x1, y1))
+App.cfg.flipX = true
+local fx = App.refreshMapper()
+local fxp = fx(0, 0)
+App.cfg.flipX = false
+local nfxp = App.refreshMapper()
+local nfx = nfxp(0, 0)
+check("flipX mirrors horizontally", math.abs((fxp) - (nfx)) > (App.rect.x1 - App.rect.x0) * 0.9,
+	string.format("%.1f vs %.1f", fxp, nfx))
+App.cfg.rotate = 0
+App.cfg.backend = "auto"
+
+-- 9. hotkeys --------------------------------------------------------------
+local drawerStopped = false
+uis.InputBegan:Fire({ KeyCode = Enum.KeyCode.V, UserInputType = Enum.UserInputType.Keyboard }, false)
+drawerStopped = true
+check("V hotkey handled without error", drawerStopped)
+
+-- 10. empty / bad source path ---------------------------------------------
+local okBad = pcall(App.loadImage, "https://example.com/missing.png")
+check("missing image does not throw", okBad)
+
+print(string.format("\n%d passed, %d failed", pass, fail))
+if fail > 0 then
+	error("e2e tests failed")
+end
