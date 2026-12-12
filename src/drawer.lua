@@ -79,8 +79,8 @@ end
 local function planOptions(cfg)
 	local hexes = Drawer.paletteColors(cfg)
 	return {
-		gridW = cfg.gridW,
-		gridH = cfg.gridH,
+		gridW = (cfg.gridW and cfg.gridW > 0) and cfg.gridW or nil,
+		gridH = (cfg.gridH and cfg.gridH > 0) and cfg.gridH or nil,
 		fit = cfg.fit or "contain",
 		threshold = cfg.threshold or 0.5,
 		invert = cfg.invert,

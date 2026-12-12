@@ -98,6 +98,14 @@ end
 local sr, sg, sb = Image.sample(solidImg, 2, 2, true)
 check("sample: box average", math.abs(sr[1] - 10) < 0.001 and math.abs(sg[4] - 20) < 0.001 and math.abs(sb[2] - 30) < 0.001)
 
+-- 10b. no grid given -> sane default, never 1x1
+local auto = Image.plan(img, {})
+check("auto grid defaults", auto.gw > 1 and auto.gh > 1, auto.gw .. "x" .. auto.gh)
+check("auto grid keeps aspect", math.abs(auto.gw / auto.gh - w / h) < 0.1,
+	string.format("%.2f vs %.2f", auto.gw / auto.gh, w / h))
+local zero = Image.plan(img, { gridW = 0, gridH = 0 })
+check("zero grid treated as auto", zero.gw > 1 and zero.gh > 1, zero.gw .. "x" .. zero.gh)
+
 -- 11. transparency composites to white
 local alphaImg = { w = 2, h = 1, r = { 0, 0 }, g = { 0, 0 }, b = { 0, 0 }, a = { 0, 255 } }
 local ar = Image.sample(alphaImg, 2, 1, true)
