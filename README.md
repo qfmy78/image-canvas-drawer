@@ -230,6 +230,8 @@ python3 build.py          # 重新打包
 tests/run_tests.sh        # 语法 + 15 个 PNG 用例 + 图像数学 + 端到端
 ```
 
+CI：`ci/tests.yml.example` 是现成的 GitHub Actions 配置，需要带 `workflow` 权限的 token 才能提交到 `.github/workflows/`，否则先放 `ci/` 下。
+
 推送到 GitHub（建仓 + 推 main，token 只在本地用）：
 
 ```bash
