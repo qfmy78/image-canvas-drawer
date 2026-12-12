@@ -75,7 +75,7 @@ function Input.setup(cfg)
 end
 
 function Input.describe()
-	return string.format("%s (abs=%s rel=%s down=%s click=%s)", tostring(Input.backend),
+	return string.format("%s（绝对移动=%s 相对移动=%s 按下=%s 单击=%s）", tostring(Input.backend),
 		tostring(absMove ~= nil), tostring(relMove ~= nil), tostring(downFn ~= nil), tostring(clickFn ~= nil))
 end
 

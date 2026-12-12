@@ -181,10 +181,10 @@ end
 function App.setRect(rect, meta)
 	App.rect = rect
 	App.meta = meta
-	local fmt = string.format("rect %dx%d px", math.floor(Canvas.width(rect)), math.floor(Canvas.height(rect)))
+	local fmt = string.format("画布区 %dx%d 像素", math.floor(Canvas.width(rect)), math.floor(Canvas.height(rect)))
 	if meta then
 		if meta.face then
-			fmt = fmt .. " face " .. meta.face
+			fmt = fmt .. "，朝向面 " .. meta.face
 		end
 		App.cfg.flipX = meta.flipX or App.cfg.flipX
 		App.cfg.flipY = meta.flipY or App.cfg.flipY
@@ -213,47 +213,47 @@ end
 function App.loadImage(source)
 	source = source or App.cfg.image
 	if not source or source == "" then
-		App.setStatus("no image source", COL.bad)
+		App.setStatus("请先填图片地址", COL.bad)
 		return
 	end
 	App.cfg.image = source
-	App.setStatus("loading " .. source .. " …")
-	App.log("load: " .. tostring(source), COL.text)
+	App.setStatus("正在载入 " .. source .. " …")
+	App.log("载入：" .. tostring(source), COL.text)
 	task.spawn(function()
 		local okLoad, img, how = pcall(Loader.load, source, { proxy = App.cfg.proxy, proxyWidth = App.cfg.proxyWidth })
 		if not okLoad then
 			img, how = nil, tostring(img)
 		end
 		if not img then
-			App.setStatus("load failed: " .. tostring(how), COL.bad)
-			App.log("load failed: " .. tostring(how), COL.bad)
+			App.setStatus("载入失败：" .. tostring(how), COL.bad)
+			App.log("载入失败：" .. tostring(how), COL.bad)
 			return
 		end
 		App.img = img
 		App.loaded = true
 		App.plan = nil
-		App.setStatus(string.format("image %dx%d (%s)", img.w, img.h, tostring(how)), COL.good)
-		App.log(string.format("image %dx%d via %s", img.w, img.h, tostring(how)), COL.dim)
+		App.setStatus(string.format("图片 %dx%d（%s）", img.w, img.h, tostring(how)), COL.good)
+		App.log(string.format("图片 %dx%d，解码方式：%s", img.w, img.h, tostring(how)), COL.dim)
 		App.makePlan(true)
 	end)
 end
 
 function App.makePlan(quiet)
 	if not App.img then
-		App.setStatus("load an image first", COL.bad)
+		App.setStatus("请先载入图片", COL.bad)
 		return nil
 	end
 	if not App.rect then
 		App.autoDetect()
 	end
 	if not App.rect then
-		App.setStatus("set the canvas area first (Auto part / TL+BR)", COL.bad)
+		App.setStatus("请先框定画布（扫描画布 / 按名定位 / 左上+右下）", COL.bad)
 		return nil
 	end
 	local ok, plan = pcall(Drawer.buildPlan, App.img, App.cfg)
 	if not ok then
-		App.setStatus("plan failed: " .. tostring(plan), COL.bad)
-		App.log("plan failed: " .. tostring(plan), COL.bad)
+		App.setStatus("规划失败：" .. tostring(plan), COL.bad)
+		App.log("规划失败：" .. tostring(plan), COL.bad)
 		return nil
 	end
 	App.plan = plan
@@ -265,7 +265,7 @@ function App.makePlan(quiet)
 		App.gridHField.Text = tostring(plan.gh)
 	end
 	App.refreshMapper()
-	local msg = string.format("plan %dx%d, %d/%d cells inked (%d runs)", plan.gw, plan.gh, plan.ink, plan.total, #plan.runs)
+	local msg = string.format("规划 %dx%d，落墨 %d/%d 格（%d 段）", plan.gw, plan.gh, plan.ink, plan.total, #plan.runs)
 	App.log(msg, COL.dim)
 	if not quiet then
 		App.setStatus(msg, COL.text)
@@ -277,17 +277,17 @@ end
 function App.autoDetect()
 	local part = Canvas.partByName(App.cfg.partName or "Canvas")
 	if not part then
-		App.setStatus("no part named '" .. tostring(App.cfg.partName) .. "' found", COL.bad)
+		App.setStatus("没找到名为「" .. tostring(App.cfg.partName) .. "」的零件", COL.bad)
 		return
 	end
 	local rect, meta = Canvas.rectFromPart(part)
 	if not rect then
-		App.setStatus("cannot project " .. tostring(part) .. ": " .. tostring(meta), COL.bad)
+		App.setStatus("无法投影 " .. tostring(part) .. "：" .. tostring(meta), COL.bad)
 		return
 	end
 	App.setRect(rect, meta)
 	App.applySpacing()
-	App.log("auto-detected " .. part:GetFullName(), COL.good)
+	App.log("已自动定位：" .. part:GetFullName(), COL.good)
 end
 
 local PROFILE_FIELDS = {
@@ -317,7 +317,7 @@ function App.applyProfile(silent)
 	local profile = App.cfg.profiles and App.cfg.profiles[key]
 	if type(profile) ~= "table" then
 		if not silent then
-			App.setStatus("no saved profile for this place — tune it, then Save profile", COL.dim)
+			App.setStatus("这个服务器还没存过参数：调好后点「保存参数」", COL.dim)
 		end
 		return false
 	end
@@ -338,9 +338,9 @@ function App.applyProfile(silent)
 		App.refreshMapper()
 	end
 	local _, placeName = App.serverInfo()
-	App.log(string.format("profile for %s [%s] applied", tostring(placeName), key), COL.good)
+	App.log(string.format("已套用 %s [%s] 的参数", tostring(placeName), key), COL.good)
 	if not silent then
-		App.setStatus("profile applied for this place", COL.good)
+		App.setStatus("已套用本服务器的参数", COL.good)
 	end
 	return true
 end
@@ -368,26 +368,26 @@ function App.saveProfile()
 	App.cfg.profiles[key] = App.currentProfile()
 	App.saveConfig()
 	local _, placeName = App.serverInfo()
-	App.log("profile saved for " .. tostring(placeName) .. " [" .. key .. "]", COL.good)
-	App.setStatus("profile saved for this place", COL.good)
+	App.log("已保存参数：" .. tostring(placeName) .. " [" .. key .. "]", COL.good)
+	App.setStatus("参数已保存到本服务器", COL.good)
 end
 
 function App.copyProfile()
 	local json = JSON()
 	if not json then
-		App.setStatus("HttpService unavailable", COL.bad)
+		App.setStatus("取不到 HttpService", COL.bad)
 		return
 	end
 	local okEnc, encoded = pcall(function()
 		return json:JSONEncode(App.currentProfile())
 	end)
 	if not okEnc then
-		App.setStatus("encode failed: " .. tostring(encoded), COL.bad)
+		App.setStatus("参数编码失败：" .. tostring(encoded), COL.bad)
 		return
 	end
 	local copied = Exec.copy(encoded)
-	App.log("profile JSON: " .. encoded, COL.dim)
-	App.setStatus(copied and "profile copied to clipboard" or "clipboard unavailable — JSON printed to the log", COL.good)
+	App.log("参数 JSON：" .. encoded, COL.dim)
+	App.setStatus(copied and "参数已复制到剪贴板" or "剪贴板不可用，JSON 已打印到日志", COL.good)
 end
 
 function App.scanCanvas()
@@ -395,14 +395,14 @@ function App.scanCanvas()
 	App._candidates = list
 	App._candIdx = 0
 	if not list or #list == 0 then
-		App.setStatus("no canvas-like part found — use TL/BR to frame it by hand", COL.bad)
-		App.log("scan: no candidates", COL.bad)
+		App.setStatus("没找到像画布的表面，请用「左上/右下」手动框", COL.bad)
+		App.log("扫描：没有候选", COL.bad)
 		if App.candLabel then
-			App.candLabel.Text = "0 candidates — use TL/BR"
+			App.candLabel.Text = "0 个候选，请手动框"
 		end
 		return
 	end
-	App.log(string.format("scan found %d candidate(s)", #list), COL.good)
+	App.log(string.format("扫描到 %d 个候选", #list), COL.good)
 	App.nextCandidate()
 end
 
@@ -419,8 +419,8 @@ function App.nextCandidate()
 	end
 	App.setRect(candidate.rect, candidate.meta)
 	App.applySpacing()
-	App.log(string.format("candidate %d/%d: %s", App._candIdx, #App._candidates, candidate.label), COL.dim)
-	App.setStatus(string.format("canvas: %s (%d/%d)", candidate.part.Name, App._candIdx, #App._candidates), COL.good)
+	App.log(string.format("候选 %d/%d：%s", App._candIdx, #App._candidates, candidate.label), COL.dim)
+	App.setStatus(string.format("画布：%s（%d/%d）", candidate.part.Name, App._candIdx, #App._candidates), COL.good)
 	if App.candLabel then
 		App.candLabel.Text = string.format("%d/%d  %s", App._candIdx, #App._candidates, tostring(candidate.part.Name))
 	end
@@ -428,7 +428,7 @@ end
 
 function App.pickCorner(which)
 	App.picking = which
-	App.setStatus("click the " .. (which == "tl" and "top-left" or "bottom-right") .. " corner of the canvas", COL.accent)
+	App.setStatus(which == "tl" and "请在画布左上角点一下" or "请在画布右下角点一下", COL.accent)
 end
 
 local function installPicker()
@@ -455,7 +455,7 @@ local function installPicker()
 			App.setRect(rect, nil)
 			App.applySpacing()
 		else
-			App.setStatus(which .. " set at " .. tostring(x) .. "," .. tostring(y), COL.dim)
+			App.setStatus((which == "tl" and "左上角" or "右下角") .. "已设为 " .. tostring(math.floor(x)) .. "," .. tostring(math.floor(y)), COL.dim)
 		end
 	end)
 end
@@ -476,37 +476,37 @@ end
 
 function App.start()
 	if Drawer.isRunning() then
-		App.setStatus("already drawing", COL.bad)
+		App.setStatus("正在绘制中", COL.bad)
 		return
 	end
 	if not App.rect and not App._candidates then
 		-- first run in an unknown place: try to find the canvas for the user
-		App.log("no rect yet — scanning for a drawing surface", COL.dim)
+		App.log("还没有画布区，先自动扫描一次", COL.dim)
 		App.scanCanvas()
 	end
 	if not App.plan then
 		App.makePlan(true)
 	end
 	if not App.plan or not App.rect then
-		App.setStatus("load an image and set the canvas rect first", COL.bad)
+		App.setStatus("请先载入图片并框定画布区域", COL.bad)
 		return
 	end
 	local mapper = App.refreshMapper()
 	if not mapper then
-		App.setStatus("no mapper — set the canvas rect", COL.bad)
+		App.setStatus("还没有映射，请先框定画布", COL.bad)
 		return
 	end
 	Input.setup(App.cfg)
-	App.log("start (" .. tostring(App.cfg.mode) .. ", backend " .. Input.describe() .. ")", COL.good)
+	App.log("开始绘制（" .. (App.cfg.mode == "lines" and "拖线" or "点击") .. "，后端 " .. Input.describe() .. "）", COL.good)
 	App.setProgress(0)
 	task.spawn(function()
 		local ok, err = pcall(Drawer.run, App.plan, mapper, App.cfg, {
 			onProgress = function(done, total, eta, elapsed)
 				App.setProgress(total > 0 and done / total or 0)
 				if eta and eta > 0 then
-					App.setStatus(string.format("%d/%d  %.0fs left", done, total, eta), COL.text)
+					App.setStatus(string.format("已画 %d/%d，剩余约 %.0f 秒", done, total, eta), COL.text)
 				else
-					App.setStatus(string.format("%d/%d  %.1fs", done, total, elapsed or 0), COL.text)
+					App.setStatus(string.format("已画 %d/%d，用时 %.1f 秒", done, total, elapsed or 0), COL.text)
 				end
 			end,
 			onStatus = function(text)
@@ -515,15 +515,15 @@ function App.start()
 			end,
 		})
 		if not ok then
-			App.setStatus("draw error: " .. tostring(err), COL.bad)
-			App.log("draw error: " .. tostring(err), COL.bad)
+			App.setStatus("绘制出错：" .. tostring(err), COL.bad)
+			App.log("绘制出错：" .. tostring(err), COL.bad)
 		end
 	end)
 end
 
 function App.stop()
 	Drawer.stop()
-	App.setStatus("stopped", COL.bad)
+	App.setStatus("已停止", COL.bad)
 end
 
 function App.installHotkeys()
@@ -569,17 +569,17 @@ local function bootstrap()
 			genv().ImageCanvasDrawer = App
 		end
 		local placeId, placeName = App.serverInfo()
-		App.log(string.format("server: %s [%s]", tostring(placeName), tostring(placeId)), COL.dim)
+		App.log(string.format("服务器：%s [%s]", tostring(placeName), tostring(placeId)), COL.dim)
 		App.applyProfile(true)
-		App.log("RightShift hide/show · P pause · V stop", COL.dim)
+		App.log("热键：RightShift 显示/隐藏 · P 暂停/继续 · V 停止", COL.dim)
 		if App.cfg.autoload and App.cfg.image ~= "" then
 			App.loadImage(App.cfg.image)
 		end
 	end)
 	if not ok then
-		warn("[ImageCanvasDrawer] " .. tostring(err))
+		warn("[画布自动绘图] " .. tostring(err))
 		pcall(function()
-			Exec.notify("Image Canvas Drawer failed: " .. tostring(err))
+			Exec.notify("画布自动绘图启动失败：" .. tostring(err))
 		end)
 	end
 end

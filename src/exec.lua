@@ -182,7 +182,7 @@ function Exec.notify(text, duration)
 	end
 	local ok = pcall(function()
 		game:GetService("StarterGui"):SetCore("SendNotification", {
-			Title = "Image Canvas Drawer",
+			Title = "画布自动绘图",
 			Text = tostring(text),
 			Duration = duration or 4,
 		})

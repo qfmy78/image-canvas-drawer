@@ -1036,7 +1036,7 @@ function Exec.notify(text, duration)
 	end
 	local ok = pcall(function()
 		game:GetService("StarterGui"):SetCore("SendNotification", {
-			Title = "Image Canvas Drawer",
+			Title = "画布自动绘图",
 			Text = tostring(text),
 			Duration = duration or 4,
 		})
@@ -1570,7 +1570,7 @@ function Input.setup(cfg)
 end
 
 function Input.describe()
-	return string.format("%s (abs=%s rel=%s down=%s click=%s)", tostring(Input.backend),
+	return string.format("%s（绝对移动=%s 相对移动=%s 按下=%s 单击=%s）", tostring(Input.backend),
 		tostring(absMove ~= nil), tostring(relMove ~= nil), tostring(downFn ~= nil), tostring(clickFn ~= nil))
 end
 
@@ -1953,7 +1953,7 @@ local function selectColor(cfg, colorIdx, hooks)
 		if not state.warnedColor then
 			state.warnedColor = true
 			if hooks and hooks.onStatus then
-				hooks.onStatus("palette entry " .. tostring(colorIdx) .. " has no screen position; drawing with the current colour")
+				hooks.onStatus("调色板第 " .. tostring(colorIdx) .. " 项没有屏幕坐标，沿用当前颜色")
 			end
 		end
 		return
@@ -1963,7 +1963,7 @@ local function selectColor(cfg, colorIdx, hooks)
 		task.wait(cfg.colorDelay)
 	end
 	if hooks and hooks.onStatus then
-		hooks.onStatus("colour " .. tostring(entry.color or colorIdx))
+		hooks.onStatus("切换颜色：" .. tostring(entry.color or colorIdx))
 	end
 end
 
@@ -2063,9 +2063,9 @@ function Drawer.run(plan, mapper, cfg, hooks)
 	end
 	if hooks.onStatus then
 		if state.stopped then
-			hooks.onStatus(string.format("stopped after %d/%d in %.1fs", state.done, state.total, elapsed))
+			hooks.onStatus(string.format("已停止：%d/%d，用时 %.1f 秒", state.done, state.total, elapsed))
 		else
-			hooks.onStatus(string.format("done: %d/%d in %.1fs", state.done, state.total, elapsed))
+			hooks.onStatus(string.format("绘制完成：%d/%d，用时 %.1f 秒", state.done, state.total, elapsed))
 		end
 	end
 	return state.done, elapsed
@@ -2074,7 +2074,7 @@ end
 -- Ghost preview of the plan on screen with the executor's Drawing API.
 function Drawer.preview(plan, mapper, cfg)
 	if not Exec.hasDrawing() then
-		return false, "Drawing API not available"
+		return false, "执行器没有 Drawing 库"
 	end
 	Drawer.clearPreview()
 	local objects = {}
@@ -2103,7 +2103,7 @@ function Drawer.preview(plan, mapper, cfg)
 		end
 	end
 	Drawer._preview = objects
-	return true, string.format("%d preview dots", #objects)
+	return true, string.format("预览 %d 个点", #objects)
 end
 
 function Drawer.clearPreview()
@@ -2123,10 +2123,10 @@ end)()
 -- ===== src/gui.lua =====
 local Gui = (function()
 --[[
-	gui.lua — the on-screen panel.
+	gui.lua — the on-screen panel (Chinese UI).
 
-	Small immediate-style toolkit (frame/label/button/field/toggle/slider-text)
-	plus one panel wired to the App object defined in start.lua.
+	Small immediate-style toolkit (frame/label/button/field/toggle) plus one
+	panel wired to the App object defined in start.lua.
 ]]
 
 local Gui = {}
@@ -2201,7 +2201,7 @@ local function button(parent, text, size, pos, color, onClick)
 	b.MouseButton1Click:Connect(function()
 		local ok, err = pcall(onClick)
 		if not ok then
-			warn("[ImageCanvasDrawer] " .. tostring(err))
+			warn("[画布自动绘图] " .. tostring(err))
 		end
 	end)
 	return b
@@ -2224,13 +2224,12 @@ local function field(parent, text, size, pos, onCommit)
 	})
 	corner(f, 6)
 	stroke(f, COL.line)
-	local function commit()
+	f.FocusLost:Connect(function()
 		local ok, err = pcall(onCommit, f.Text)
 		if not ok then
-			warn("[ImageCanvasDrawer] " .. tostring(err))
+			warn("[画布自动绘图] " .. tostring(err))
 		end
-	end
-	f.FocusLost:Connect(commit)
+	end)
 	return f
 end
 
@@ -2259,7 +2258,7 @@ local function toggle(parent, text, size, pos, initial, onChange)
 		box.BackgroundColor3 = value and COL.accent or Color3.fromRGB(40, 43, 52)
 		local ok, err = pcall(onChange, value)
 		if not ok then
-			warn("[ImageCanvasDrawer] " .. tostring(err))
+			warn("[画布自动绘图] " .. tostring(err))
 		end
 	end)
 	return holder, function()
@@ -2280,8 +2279,8 @@ function Gui.mount(app)
 
 	local root = new("Frame", {
 		Parent = gui,
-		Size = UDim2.fromOffset(398, 560),
-		Position = UDim2.fromOffset(60, 80),
+		Size = UDim2.fromOffset(398, 574),
+		Position = UDim2.fromOffset(60, 70),
 		BackgroundColor3 = COL.bg,
 		BorderSizePixel = 0,
 		Active = true,
@@ -2296,7 +2295,7 @@ function Gui.mount(app)
 		BorderSizePixel = 0,
 	})
 	corner(title, 10)
-	label(title, "  Image Canvas Drawer", UDim2.new(1, -90, 1, 0), UDim2.fromOffset(10, 0), COL.text, true)
+	label(title, "  画布自动绘图", UDim2.new(1, -90, 1, 0), UDim2.fromOffset(10, 0), COL.text, true)
 	local closeBtn = button(title, "×", UDim2.fromOffset(26, 26), UDim2.new(1, -32, 0, 5), Color3.fromRGB(52, 34, 38), function()
 		Drawer.stop()
 		Drawer.clearPreview()
@@ -2305,7 +2304,7 @@ function Gui.mount(app)
 	end)
 	closeBtn.TextColor3 = COL.bad
 
-	-- drag
+	-- 拖动标题栏移动窗口
 	local dragging, dragStart, startPos = false, nil, nil
 	title.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 then
@@ -2341,154 +2340,154 @@ function Gui.mount(app)
 		return frame
 	end
 
-	-- image source ------------------------------------------------------------
+	-- 图片 --------------------------------------------------------------------
 	local srcRow = row(30)
 	app.srcField = field(srcRow, app.cfg.image, UDim2.new(1, -96, 0, 26), UDim2.fromOffset(0, 2), function(text)
 		app.cfg.image = text
 	end)
-	button(srcRow, "Load", UDim2.fromOffset(60, 26), UDim2.new(1, -66, 0, 2), COL.accent, function()
+	button(srcRow, "载入", UDim2.fromOffset(60, 26), UDim2.new(1, -66, 0, 2), COL.accent, function()
 		app.loadImage(app.srcField.Text)
 	end)
-	button(srcRow, "Fit", UDim2.fromOffset(28, 26), UDim2.new(1, -30, 0, 2), COL.panel, function()
+	button(srcRow, "适配", UDim2.fromOffset(28, 26), UDim2.new(1, -30, 0, 2), COL.panel, function()
 		app.cfg.gridLocked = false
 		app.applySpacing()
 	end)
 
-	-- canvas target -----------------------------------------------------------
+	-- 画布定位 ----------------------------------------------------------------
 	local canvasRow = row(30)
 	app.partField = field(canvasRow, app.cfg.partName, UDim2.new(1, -160, 0, 26), UDim2.fromOffset(0, 2), function(text)
 		app.cfg.partName = text
 	end)
-	button(canvasRow, "Auto part", UDim2.fromOffset(76, 26), UDim2.new(1, -156, 0, 2), COL.panel, function()
+	button(canvasRow, "按名定位", UDim2.fromOffset(76, 26), UDim2.new(1, -156, 0, 2), COL.panel, function()
 		app.autoDetect()
 	end)
-	button(canvasRow, "TL", UDim2.fromOffset(34, 26), UDim2.new(1, -74, 0, 2), COL.panel, function()
+	button(canvasRow, "左上", UDim2.fromOffset(34, 26), UDim2.new(1, -74, 0, 2), COL.panel, function()
 		app.pickCorner("tl")
 	end)
-	button(canvasRow, "BR", UDim2.fromOffset(34, 26), UDim2.new(1, -36, 0, 2), COL.panel, function()
+	button(canvasRow, "右下", UDim2.fromOffset(34, 26), UDim2.new(1, -36, 0, 2), COL.panel, function()
 		app.pickCorner("br")
 	end)
 
-	-- canvas scouting ---------------------------------------------------------
 	local scanRow = row(30)
-	button(scanRow, "Scan canvas", UDim2.fromOffset(96, 26), UDim2.fromOffset(0, 2), COL.accent, function()
+	button(scanRow, "扫描画布", UDim2.fromOffset(96, 26), UDim2.fromOffset(0, 2), COL.accent, function()
 		app.scanCanvas()
 	end)
-	button(scanRow, "Next", UDim2.fromOffset(56, 26), UDim2.fromOffset(102, 2), COL.panel, function()
+	button(scanRow, "下一个", UDim2.fromOffset(60, 26), UDim2.fromOffset(102, 2), COL.panel, function()
 		app.nextCandidate()
 	end)
-	app.candLabel = label(scanRow, "auto-find the drawing surface", UDim2.new(1, -168, 1, 0), UDim2.fromOffset(166, 6), COL.dim)
+	app.candLabel = label(scanRow, "自动寻找画布表面", UDim2.new(1, -172, 1, 0), UDim2.fromOffset(170, 6), COL.dim)
 
 	local profileRow = row(30)
-	button(profileRow, "Save profile", UDim2.fromOffset(96, 26), UDim2.fromOffset(0, 2), COL.panel, function()
+	button(profileRow, "保存参数", UDim2.fromOffset(96, 26), UDim2.fromOffset(0, 2), COL.panel, function()
 		app.saveProfile()
 	end)
-	button(profileRow, "Copy profile", UDim2.fromOffset(96, 26), UDim2.fromOffset(102, 2), COL.panel, function()
+	button(profileRow, "复制参数", UDim2.fromOffset(96, 26), UDim2.fromOffset(102, 2), COL.panel, function()
 		app.copyProfile()
 	end)
 	local placeId, placeName = app.serverInfo()
 	app.placeLabel = label(profileRow, string.format("%s [%s]", tostring(placeName), tostring(placeId)),
 		UDim2.new(1, -208, 1, 0), UDim2.fromOffset(204, 6), COL.dim)
 
-	-- grid / style ------------------------------------------------------------
+	-- 网格 / 笔触 -------------------------------------------------------------
 	local gridRow = row(30)
-	label(gridRow, "Grid", UDim2.fromOffset(34, 26), UDim2.fromOffset(0, 6), COL.dim)
-	app.gridWField = field(gridRow, tostring(app.cfg.gridW or 0), UDim2.fromOffset(52, 26), UDim2.fromOffset(36, 2), function(t)
+	label(gridRow, "网格", UDim2.fromOffset(30, 26), UDim2.fromOffset(0, 6), COL.dim)
+	app.gridWField = field(gridRow, tostring(app.cfg.gridW or 0), UDim2.fromOffset(52, 26), UDim2.fromOffset(32, 2), function(t)
 		app.cfg.gridW = tonumber(t) or nil
 		app.cfg.gridLocked = true
 	end)
-	app.gridHField = field(gridRow, tostring(app.cfg.gridH or 0), UDim2.fromOffset(52, 26), UDim2.fromOffset(94, 2), function(t)
+	app.gridHField = field(gridRow, tostring(app.cfg.gridH or 0), UDim2.fromOffset(52, 26), UDim2.fromOffset(90, 2), function(t)
 		app.cfg.gridH = tonumber(t) or nil
 		app.cfg.gridLocked = true
 	end)
-	label(gridRow, "spacing", UDim2.fromOffset(54, 26), UDim2.fromOffset(152, 6), COL.dim)
-	app.spacingField = field(gridRow, tostring(app.cfg.spacing or 8), UDim2.fromOffset(44, 26), UDim2.fromOffset(206, 2), function(t)
+	label(gridRow, "间距", UDim2.fromOffset(30, 26), UDim2.fromOffset(148, 6), COL.dim)
+	app.spacingField = field(gridRow, tostring(app.cfg.spacing or 8), UDim2.fromOffset(44, 26), UDim2.fromOffset(180, 2), function(t)
 		app.cfg.spacing = tonumber(t) or 8
 		app.cfg.gridLocked = false
 		app.applySpacing()
 	end)
-	app.planBtn = button(gridRow, "Plan", UDim2.fromOffset(96, 26), UDim2.fromOffset(258, 2), COL.panel, function()
+	app.planBtn = button(gridRow, "重新规划", UDim2.fromOffset(96, 26), UDim2.fromOffset(232, 2), COL.panel, function()
 		app.makePlan()
 	end)
 
 	local styleRow = row(30)
-	app.modeBtn = button(styleRow, "Mode: " .. (app.cfg.mode or "dots"), UDim2.fromOffset(112, 26), UDim2.fromOffset(0, 2), COL.panel, function()
-		app.cfg.mode = (app.cfg.mode == "lines") and "dots" or "lines"
-		app.modeBtn.Text = "Mode: " .. app.cfg.mode
-	end)
-	label(styleRow, "delay", UDim2.fromOffset(38, 26), UDim2.fromOffset(118, 6), COL.dim)
-	app.delayField = field(styleRow, tostring(app.cfg.stepDelay or 0.01), UDim2.fromOffset(52, 26), UDim2.fromOffset(158, 2), function(t)
+	app.modeBtn = button(styleRow, "笔触：" .. (app.cfg.mode == "lines" and "拖线" or "点击"),
+		UDim2.fromOffset(100, 26), UDim2.fromOffset(0, 2), COL.panel, function()
+			app.cfg.mode = (app.cfg.mode == "lines") and "dots" or "lines"
+			app.modeBtn.Text = "笔触：" .. (app.cfg.mode == "lines" and "拖线" or "点击")
+		end)
+	label(styleRow, "间隔", UDim2.fromOffset(30, 26), UDim2.fromOffset(106, 6), COL.dim)
+	app.delayField = field(styleRow, tostring(app.cfg.stepDelay or 0.01), UDim2.fromOffset(46, 26), UDim2.fromOffset(136, 2), function(t)
 		app.cfg.stepDelay = tonumber(t) or 0
 	end)
-	label(styleRow, "steps", UDim2.fromOffset(38, 26), UDim2.fromOffset(214, 6), COL.dim)
-	app.stepsField = field(styleRow, tostring(app.cfg.lineSteps or 1), UDim2.fromOffset(40, 26), UDim2.fromOffset(252, 2), function(t)
+	label(styleRow, "补点", UDim2.fromOffset(30, 26), UDim2.fromOffset(188, 6), COL.dim)
+	app.stepsField = field(styleRow, tostring(app.cfg.lineSteps or 1), UDim2.fromOffset(36, 26), UDim2.fromOffset(218, 2), function(t)
 		app.cfg.lineSteps = tonumber(t) or 1
 	end)
-	app.thresholdField = field(styleRow, tostring(app.cfg.threshold or 0.5), UDim2.fromOffset(46, 26), UDim2.fromOffset(300, 2), function(t)
+	label(styleRow, "阈值", UDim2.fromOffset(30, 26), UDim2.fromOffset(260, 6), COL.dim)
+	app.thresholdField = field(styleRow, tostring(app.cfg.threshold or 0.5), UDim2.fromOffset(46, 26), UDim2.fromOffset(290, 2), function(t)
 		app.cfg.threshold = tonumber(t) or 0.5
 	end)
-	label(styleRow, "thr", UDim2.fromOffset(26, 26), UDim2.fromOffset(348, 6), COL.dim)
 
 	local toggleRow = row(30)
-	toggle(toggleRow, "invert", UDim2.fromOffset(78, 26), UDim2.fromOffset(0, 2), app.cfg.invert, function(v)
+	toggle(toggleRow, "反相", UDim2.fromOffset(66, 26), UDim2.fromOffset(0, 2), app.cfg.invert, function(v)
 		app.cfg.invert = v
 	end)
-	toggle(toggleRow, "edges", UDim2.fromOffset(78, 26), UDim2.fromOffset(82, 2), app.cfg.edges, function(v)
+	toggle(toggleRow, "描边", UDim2.fromOffset(66, 26), UDim2.fromOffset(70, 2), app.cfg.edges, function(v)
 		app.cfg.edges = v
 	end)
-	toggle(toggleRow, "dither", UDim2.fromOffset(78, 26), UDim2.fromOffset(164, 2), app.cfg.dither, function(v)
+	toggle(toggleRow, "抖动", UDim2.fromOffset(66, 26), UDim2.fromOffset(140, 2), app.cfg.dither, function(v)
 		app.cfg.dither = v
 	end)
-	toggle(toggleRow, "rotate90", UDim2.fromOffset(90, 26), UDim2.fromOffset(248, 2), app.cfg.rotate == 90, function(v)
+	toggle(toggleRow, "旋转90°", UDim2.fromOffset(88, 26), UDim2.fromOffset(210, 2), app.cfg.rotate == 90, function(v)
 		app.cfg.rotate = v and 90 or 0
 		app.refreshMapper()
 	end)
 
 	local flipRow = row(30)
-	toggle(flipRow, "flip X", UDim2.fromOffset(78, 26), UDim2.fromOffset(0, 2), app.cfg.flipX, function(v)
+	toggle(flipRow, "左右翻转", UDim2.fromOffset(88, 26), UDim2.fromOffset(0, 2), app.cfg.flipX, function(v)
 		app.cfg.flipX = v
 		app.refreshMapper()
 	end)
-	toggle(flipRow, "flip Y", UDim2.fromOffset(78, 26), UDim2.fromOffset(82, 2), app.cfg.flipY, function(v)
+	toggle(flipRow, "上下翻转", UDim2.fromOffset(88, 26), UDim2.fromOffset(92, 2), app.cfg.flipY, function(v)
 		app.cfg.flipY = v
 		app.refreshMapper()
 	end)
-	toggle(flipRow, "preview", UDim2.fromOffset(86, 26), UDim2.fromOffset(164, 2), true, function(v)
+	toggle(flipRow, "预览", UDim2.fromOffset(60, 26), UDim2.fromOffset(184, 2), true, function(v)
 		if v then
 			app.preview()
 		else
 			Drawer.clearPreview()
 		end
 	end)
-	button(flipRow, "inset +", UDim2.fromOffset(62, 26), UDim2.fromOffset(258, 2), COL.panel, function()
+	button(flipRow, "内缩+", UDim2.fromOffset(56, 26), UDim2.fromOffset(258, 2), COL.panel, function()
 		app.cfg.inset = (app.cfg.inset or 0) + 2
 		app.refreshMapper()
-		app.setStatus("inset " .. tostring(app.cfg.inset) .. "px")
+		app.setStatus("边框内缩 " .. tostring(app.cfg.inset) .. " 像素")
 	end)
 
-	-- actions -----------------------------------------------------------------
+	-- 操作 --------------------------------------------------------------------
 	local actionRow = row(34)
-	app.startBtn = button(actionRow, "Start drawing", UDim2.fromOffset(140, 30), UDim2.fromOffset(0, 2), COL.good, function()
+	app.startBtn = button(actionRow, "开始绘制", UDim2.fromOffset(132, 30), UDim2.fromOffset(0, 2), COL.good, function()
 		app.start()
 	end)
-	app.pauseBtn = button(actionRow, "Pause", UDim2.fromOffset(80, 30), UDim2.fromOffset(146, 2), COL.panel, function()
+	app.pauseBtn = button(actionRow, "暂停", UDim2.fromOffset(76, 30), UDim2.fromOffset(138, 2), COL.panel, function()
 		if Drawer.state.paused then
 			Drawer.resume()
-			app.pauseBtn.Text = "Pause"
+			app.pauseBtn.Text = "暂停"
 		else
 			Drawer.pause()
-			app.pauseBtn.Text = "Resume"
+			app.pauseBtn.Text = "继续"
 		end
 	end)
-	app.stopBtn = button(actionRow, "Stop", UDim2.fromOffset(70, 30), UDim2.fromOffset(232, 2), Color3.fromRGB(52, 34, 38), function()
+	app.stopBtn = button(actionRow, "停止", UDim2.fromOffset(70, 30), UDim2.fromOffset(220, 2), Color3.fromRGB(52, 34, 38), function()
 		Drawer.stop()
-		app.pauseBtn.Text = "Pause"
+		app.pauseBtn.Text = "暂停"
 	end)
-	button(actionRow, "Hide", UDim2.fromOffset(58, 30), UDim2.fromOffset(306, 2), COL.panel, function()
+	button(actionRow, "隐藏", UDim2.fromOffset(56, 30), UDim2.fromOffset(296, 2), COL.panel, function()
 		gui.Enabled = false
 	end)
 
-	-- status ------------------------------------------------------------------
+	-- 状态 --------------------------------------------------------------------
 	app.progressBg = new("Frame", {
 		Parent = root,
 		Size = UDim2.new(1, -24, 0, 8),
@@ -2506,7 +2505,7 @@ function Gui.mount(app)
 	corner(app.progressFill, 4)
 	y = y + 16
 
-	app.statusLabel = label(root, "ready — " .. tostring(app.cfg.image or ""), UDim2.new(1, -24, 0, 20), UDim2.fromOffset(12, y), COL.dim)
+	app.statusLabel = label(root, "就绪 · " .. tostring(app.cfg.image or ""), UDim2.new(1, -24, 0, 20), UDim2.fromOffset(12, y), COL.dim)
 	y = y + 22
 
 	app.logBox = new("ScrollingFrame", {
@@ -2521,12 +2520,12 @@ function Gui.mount(app)
 	})
 	corner(app.logBox, 6)
 	stroke(app.logBox, COL.line)
-	local layout = new("UIListLayout", {
+	new("UIListLayout", {
 		Parent = app.logBox,
 		Padding = UDim.new(0, 1),
 		SortOrder = Enum.SortOrder.LayoutOrder,
 	})
-	local padding = new("UIPadding", {
+	new("UIPadding", {
 		Parent = app.logBox,
 		PaddingLeft = UDim.new(0, 6),
 		PaddingTop = UDim.new(0, 4),
@@ -2564,8 +2563,8 @@ function Gui.mount(app)
 		gui:Destroy()
 	end
 
-	app.log("loaded on " .. Exec.identify(), COL.dim)
-	app.log("input backend: " .. Input.describe(), COL.dim)
+	app.log("已加载 · 执行器：" .. Exec.identify(), COL.dim)
+	app.log("输入后端：" .. Input.describe(), COL.dim)
 	return gui
 end
 
@@ -2759,10 +2758,10 @@ end
 function App.setRect(rect, meta)
 	App.rect = rect
 	App.meta = meta
-	local fmt = string.format("rect %dx%d px", math.floor(Canvas.width(rect)), math.floor(Canvas.height(rect)))
+	local fmt = string.format("画布区 %dx%d 像素", math.floor(Canvas.width(rect)), math.floor(Canvas.height(rect)))
 	if meta then
 		if meta.face then
-			fmt = fmt .. " face " .. meta.face
+			fmt = fmt .. "，朝向面 " .. meta.face
 		end
 		App.cfg.flipX = meta.flipX or App.cfg.flipX
 		App.cfg.flipY = meta.flipY or App.cfg.flipY
@@ -2791,47 +2790,47 @@ end
 function App.loadImage(source)
 	source = source or App.cfg.image
 	if not source or source == "" then
-		App.setStatus("no image source", COL.bad)
+		App.setStatus("请先填图片地址", COL.bad)
 		return
 	end
 	App.cfg.image = source
-	App.setStatus("loading " .. source .. " …")
-	App.log("load: " .. tostring(source), COL.text)
+	App.setStatus("正在载入 " .. source .. " …")
+	App.log("载入：" .. tostring(source), COL.text)
 	task.spawn(function()
 		local okLoad, img, how = pcall(Loader.load, source, { proxy = App.cfg.proxy, proxyWidth = App.cfg.proxyWidth })
 		if not okLoad then
 			img, how = nil, tostring(img)
 		end
 		if not img then
-			App.setStatus("load failed: " .. tostring(how), COL.bad)
-			App.log("load failed: " .. tostring(how), COL.bad)
+			App.setStatus("载入失败：" .. tostring(how), COL.bad)
+			App.log("载入失败：" .. tostring(how), COL.bad)
 			return
 		end
 		App.img = img
 		App.loaded = true
 		App.plan = nil
-		App.setStatus(string.format("image %dx%d (%s)", img.w, img.h, tostring(how)), COL.good)
-		App.log(string.format("image %dx%d via %s", img.w, img.h, tostring(how)), COL.dim)
+		App.setStatus(string.format("图片 %dx%d（%s）", img.w, img.h, tostring(how)), COL.good)
+		App.log(string.format("图片 %dx%d，解码方式：%s", img.w, img.h, tostring(how)), COL.dim)
 		App.makePlan(true)
 	end)
 end
 
 function App.makePlan(quiet)
 	if not App.img then
-		App.setStatus("load an image first", COL.bad)
+		App.setStatus("请先载入图片", COL.bad)
 		return nil
 	end
 	if not App.rect then
 		App.autoDetect()
 	end
 	if not App.rect then
-		App.setStatus("set the canvas area first (Auto part / TL+BR)", COL.bad)
+		App.setStatus("请先框定画布（扫描画布 / 按名定位 / 左上+右下）", COL.bad)
 		return nil
 	end
 	local ok, plan = pcall(Drawer.buildPlan, App.img, App.cfg)
 	if not ok then
-		App.setStatus("plan failed: " .. tostring(plan), COL.bad)
-		App.log("plan failed: " .. tostring(plan), COL.bad)
+		App.setStatus("规划失败：" .. tostring(plan), COL.bad)
+		App.log("规划失败：" .. tostring(plan), COL.bad)
 		return nil
 	end
 	App.plan = plan
@@ -2843,7 +2842,7 @@ function App.makePlan(quiet)
 		App.gridHField.Text = tostring(plan.gh)
 	end
 	App.refreshMapper()
-	local msg = string.format("plan %dx%d, %d/%d cells inked (%d runs)", plan.gw, plan.gh, plan.ink, plan.total, #plan.runs)
+	local msg = string.format("规划 %dx%d，落墨 %d/%d 格（%d 段）", plan.gw, plan.gh, plan.ink, plan.total, #plan.runs)
 	App.log(msg, COL.dim)
 	if not quiet then
 		App.setStatus(msg, COL.text)
@@ -2855,17 +2854,17 @@ end
 function App.autoDetect()
 	local part = Canvas.partByName(App.cfg.partName or "Canvas")
 	if not part then
-		App.setStatus("no part named '" .. tostring(App.cfg.partName) .. "' found", COL.bad)
+		App.setStatus("没找到名为「" .. tostring(App.cfg.partName) .. "」的零件", COL.bad)
 		return
 	end
 	local rect, meta = Canvas.rectFromPart(part)
 	if not rect then
-		App.setStatus("cannot project " .. tostring(part) .. ": " .. tostring(meta), COL.bad)
+		App.setStatus("无法投影 " .. tostring(part) .. "：" .. tostring(meta), COL.bad)
 		return
 	end
 	App.setRect(rect, meta)
 	App.applySpacing()
-	App.log("auto-detected " .. part:GetFullName(), COL.good)
+	App.log("已自动定位：" .. part:GetFullName(), COL.good)
 end
 
 local PROFILE_FIELDS = {
@@ -2895,7 +2894,7 @@ function App.applyProfile(silent)
 	local profile = App.cfg.profiles and App.cfg.profiles[key]
 	if type(profile) ~= "table" then
 		if not silent then
-			App.setStatus("no saved profile for this place — tune it, then Save profile", COL.dim)
+			App.setStatus("这个服务器还没存过参数：调好后点「保存参数」", COL.dim)
 		end
 		return false
 	end
@@ -2916,9 +2915,9 @@ function App.applyProfile(silent)
 		App.refreshMapper()
 	end
 	local _, placeName = App.serverInfo()
-	App.log(string.format("profile for %s [%s] applied", tostring(placeName), key), COL.good)
+	App.log(string.format("已套用 %s [%s] 的参数", tostring(placeName), key), COL.good)
 	if not silent then
-		App.setStatus("profile applied for this place", COL.good)
+		App.setStatus("已套用本服务器的参数", COL.good)
 	end
 	return true
 end
@@ -2946,26 +2945,26 @@ function App.saveProfile()
 	App.cfg.profiles[key] = App.currentProfile()
 	App.saveConfig()
 	local _, placeName = App.serverInfo()
-	App.log("profile saved for " .. tostring(placeName) .. " [" .. key .. "]", COL.good)
-	App.setStatus("profile saved for this place", COL.good)
+	App.log("已保存参数：" .. tostring(placeName) .. " [" .. key .. "]", COL.good)
+	App.setStatus("参数已保存到本服务器", COL.good)
 end
 
 function App.copyProfile()
 	local json = JSON()
 	if not json then
-		App.setStatus("HttpService unavailable", COL.bad)
+		App.setStatus("取不到 HttpService", COL.bad)
 		return
 	end
 	local okEnc, encoded = pcall(function()
 		return json:JSONEncode(App.currentProfile())
 	end)
 	if not okEnc then
-		App.setStatus("encode failed: " .. tostring(encoded), COL.bad)
+		App.setStatus("参数编码失败：" .. tostring(encoded), COL.bad)
 		return
 	end
 	local copied = Exec.copy(encoded)
-	App.log("profile JSON: " .. encoded, COL.dim)
-	App.setStatus(copied and "profile copied to clipboard" or "clipboard unavailable — JSON printed to the log", COL.good)
+	App.log("参数 JSON：" .. encoded, COL.dim)
+	App.setStatus(copied and "参数已复制到剪贴板" or "剪贴板不可用，JSON 已打印到日志", COL.good)
 end
 
 function App.scanCanvas()
@@ -2973,14 +2972,14 @@ function App.scanCanvas()
 	App._candidates = list
 	App._candIdx = 0
 	if not list or #list == 0 then
-		App.setStatus("no canvas-like part found — use TL/BR to frame it by hand", COL.bad)
-		App.log("scan: no candidates", COL.bad)
+		App.setStatus("没找到像画布的表面，请用「左上/右下」手动框", COL.bad)
+		App.log("扫描：没有候选", COL.bad)
 		if App.candLabel then
-			App.candLabel.Text = "0 candidates — use TL/BR"
+			App.candLabel.Text = "0 个候选，请手动框"
 		end
 		return
 	end
-	App.log(string.format("scan found %d candidate(s)", #list), COL.good)
+	App.log(string.format("扫描到 %d 个候选", #list), COL.good)
 	App.nextCandidate()
 end
 
@@ -2997,8 +2996,8 @@ function App.nextCandidate()
 	end
 	App.setRect(candidate.rect, candidate.meta)
 	App.applySpacing()
-	App.log(string.format("candidate %d/%d: %s", App._candIdx, #App._candidates, candidate.label), COL.dim)
-	App.setStatus(string.format("canvas: %s (%d/%d)", candidate.part.Name, App._candIdx, #App._candidates), COL.good)
+	App.log(string.format("候选 %d/%d：%s", App._candIdx, #App._candidates, candidate.label), COL.dim)
+	App.setStatus(string.format("画布：%s（%d/%d）", candidate.part.Name, App._candIdx, #App._candidates), COL.good)
 	if App.candLabel then
 		App.candLabel.Text = string.format("%d/%d  %s", App._candIdx, #App._candidates, tostring(candidate.part.Name))
 	end
@@ -3006,7 +3005,7 @@ end
 
 function App.pickCorner(which)
 	App.picking = which
-	App.setStatus("click the " .. (which == "tl" and "top-left" or "bottom-right") .. " corner of the canvas", COL.accent)
+	App.setStatus(which == "tl" and "请在画布左上角点一下" or "请在画布右下角点一下", COL.accent)
 end
 
 local function installPicker()
@@ -3033,7 +3032,7 @@ local function installPicker()
 			App.setRect(rect, nil)
 			App.applySpacing()
 		else
-			App.setStatus(which .. " set at " .. tostring(x) .. "," .. tostring(y), COL.dim)
+			App.setStatus((which == "tl" and "左上角" or "右下角") .. "已设为 " .. tostring(math.floor(x)) .. "," .. tostring(math.floor(y)), COL.dim)
 		end
 	end)
 end
@@ -3054,37 +3053,37 @@ end
 
 function App.start()
 	if Drawer.isRunning() then
-		App.setStatus("already drawing", COL.bad)
+		App.setStatus("正在绘制中", COL.bad)
 		return
 	end
 	if not App.rect and not App._candidates then
 		-- first run in an unknown place: try to find the canvas for the user
-		App.log("no rect yet — scanning for a drawing surface", COL.dim)
+		App.log("还没有画布区，先自动扫描一次", COL.dim)
 		App.scanCanvas()
 	end
 	if not App.plan then
 		App.makePlan(true)
 	end
 	if not App.plan or not App.rect then
-		App.setStatus("load an image and set the canvas rect first", COL.bad)
+		App.setStatus("请先载入图片并框定画布区域", COL.bad)
 		return
 	end
 	local mapper = App.refreshMapper()
 	if not mapper then
-		App.setStatus("no mapper — set the canvas rect", COL.bad)
+		App.setStatus("还没有映射，请先框定画布", COL.bad)
 		return
 	end
 	Input.setup(App.cfg)
-	App.log("start (" .. tostring(App.cfg.mode) .. ", backend " .. Input.describe() .. ")", COL.good)
+	App.log("开始绘制（" .. (App.cfg.mode == "lines" and "拖线" or "点击") .. "，后端 " .. Input.describe() .. "）", COL.good)
 	App.setProgress(0)
 	task.spawn(function()
 		local ok, err = pcall(Drawer.run, App.plan, mapper, App.cfg, {
 			onProgress = function(done, total, eta, elapsed)
 				App.setProgress(total > 0 and done / total or 0)
 				if eta and eta > 0 then
-					App.setStatus(string.format("%d/%d  %.0fs left", done, total, eta), COL.text)
+					App.setStatus(string.format("已画 %d/%d，剩余约 %.0f 秒", done, total, eta), COL.text)
 				else
-					App.setStatus(string.format("%d/%d  %.1fs", done, total, elapsed or 0), COL.text)
+					App.setStatus(string.format("已画 %d/%d，用时 %.1f 秒", done, total, elapsed or 0), COL.text)
 				end
 			end,
 			onStatus = function(text)
@@ -3093,15 +3092,15 @@ function App.start()
 			end,
 		})
 		if not ok then
-			App.setStatus("draw error: " .. tostring(err), COL.bad)
-			App.log("draw error: " .. tostring(err), COL.bad)
+			App.setStatus("绘制出错：" .. tostring(err), COL.bad)
+			App.log("绘制出错：" .. tostring(err), COL.bad)
 		end
 	end)
 end
 
 function App.stop()
 	Drawer.stop()
-	App.setStatus("stopped", COL.bad)
+	App.setStatus("已停止", COL.bad)
 end
 
 function App.installHotkeys()
@@ -3147,17 +3146,17 @@ local function bootstrap()
 			genv().ImageCanvasDrawer = App
 		end
 		local placeId, placeName = App.serverInfo()
-		App.log(string.format("server: %s [%s]", tostring(placeName), tostring(placeId)), COL.dim)
+		App.log(string.format("服务器：%s [%s]", tostring(placeName), tostring(placeId)), COL.dim)
 		App.applyProfile(true)
-		App.log("RightShift hide/show · P pause · V stop", COL.dim)
+		App.log("热键：RightShift 显示/隐藏 · P 暂停/继续 · V 停止", COL.dim)
 		if App.cfg.autoload and App.cfg.image ~= "" then
 			App.loadImage(App.cfg.image)
 		end
 	end)
 	if not ok then
-		warn("[ImageCanvasDrawer] " .. tostring(err))
+		warn("[画布自动绘图] " .. tostring(err))
 		pcall(function()
-			Exec.notify("Image Canvas Drawer failed: " .. tostring(err))
+			Exec.notify("画布自动绘图启动失败：" .. tostring(err))
 		end)
 	end
 end

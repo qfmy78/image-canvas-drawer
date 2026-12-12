@@ -1,8 +1,8 @@
 --[[
-	gui.lua — the on-screen panel.
+	gui.lua — the on-screen panel (Chinese UI).
 
-	Small immediate-style toolkit (frame/label/button/field/toggle/slider-text)
-	plus one panel wired to the App object defined in start.lua.
+	Small immediate-style toolkit (frame/label/button/field/toggle) plus one
+	panel wired to the App object defined in start.lua.
 ]]
 
 local Gui = {}
@@ -77,7 +77,7 @@ local function button(parent, text, size, pos, color, onClick)
 	b.MouseButton1Click:Connect(function()
 		local ok, err = pcall(onClick)
 		if not ok then
-			warn("[ImageCanvasDrawer] " .. tostring(err))
+			warn("[画布自动绘图] " .. tostring(err))
 		end
 	end)
 	return b
@@ -100,13 +100,12 @@ local function field(parent, text, size, pos, onCommit)
 	})
 	corner(f, 6)
 	stroke(f, COL.line)
-	local function commit()
+	f.FocusLost:Connect(function()
 		local ok, err = pcall(onCommit, f.Text)
 		if not ok then
-			warn("[ImageCanvasDrawer] " .. tostring(err))
+			warn("[画布自动绘图] " .. tostring(err))
 		end
-	end
-	f.FocusLost:Connect(commit)
+	end)
 	return f
 end
 
@@ -135,7 +134,7 @@ local function toggle(parent, text, size, pos, initial, onChange)
 		box.BackgroundColor3 = value and COL.accent or Color3.fromRGB(40, 43, 52)
 		local ok, err = pcall(onChange, value)
 		if not ok then
-			warn("[ImageCanvasDrawer] " .. tostring(err))
+			warn("[画布自动绘图] " .. tostring(err))
 		end
 	end)
 	return holder, function()
@@ -156,8 +155,8 @@ function Gui.mount(app)
 
 	local root = new("Frame", {
 		Parent = gui,
-		Size = UDim2.fromOffset(398, 560),
-		Position = UDim2.fromOffset(60, 80),
+		Size = UDim2.fromOffset(398, 574),
+		Position = UDim2.fromOffset(60, 70),
 		BackgroundColor3 = COL.bg,
 		BorderSizePixel = 0,
 		Active = true,
@@ -172,7 +171,7 @@ function Gui.mount(app)
 		BorderSizePixel = 0,
 	})
 	corner(title, 10)
-	label(title, "  Image Canvas Drawer", UDim2.new(1, -90, 1, 0), UDim2.fromOffset(10, 0), COL.text, true)
+	label(title, "  画布自动绘图", UDim2.new(1, -90, 1, 0), UDim2.fromOffset(10, 0), COL.text, true)
 	local closeBtn = button(title, "×", UDim2.fromOffset(26, 26), UDim2.new(1, -32, 0, 5), Color3.fromRGB(52, 34, 38), function()
 		Drawer.stop()
 		Drawer.clearPreview()
@@ -181,7 +180,7 @@ function Gui.mount(app)
 	end)
 	closeBtn.TextColor3 = COL.bad
 
-	-- drag
+	-- 拖动标题栏移动窗口
 	local dragging, dragStart, startPos = false, nil, nil
 	title.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 then
@@ -217,154 +216,154 @@ function Gui.mount(app)
 		return frame
 	end
 
-	-- image source ------------------------------------------------------------
+	-- 图片 --------------------------------------------------------------------
 	local srcRow = row(30)
 	app.srcField = field(srcRow, app.cfg.image, UDim2.new(1, -96, 0, 26), UDim2.fromOffset(0, 2), function(text)
 		app.cfg.image = text
 	end)
-	button(srcRow, "Load", UDim2.fromOffset(60, 26), UDim2.new(1, -66, 0, 2), COL.accent, function()
+	button(srcRow, "载入", UDim2.fromOffset(60, 26), UDim2.new(1, -66, 0, 2), COL.accent, function()
 		app.loadImage(app.srcField.Text)
 	end)
-	button(srcRow, "Fit", UDim2.fromOffset(28, 26), UDim2.new(1, -30, 0, 2), COL.panel, function()
+	button(srcRow, "适配", UDim2.fromOffset(28, 26), UDim2.new(1, -30, 0, 2), COL.panel, function()
 		app.cfg.gridLocked = false
 		app.applySpacing()
 	end)
 
-	-- canvas target -----------------------------------------------------------
+	-- 画布定位 ----------------------------------------------------------------
 	local canvasRow = row(30)
 	app.partField = field(canvasRow, app.cfg.partName, UDim2.new(1, -160, 0, 26), UDim2.fromOffset(0, 2), function(text)
 		app.cfg.partName = text
 	end)
-	button(canvasRow, "Auto part", UDim2.fromOffset(76, 26), UDim2.new(1, -156, 0, 2), COL.panel, function()
+	button(canvasRow, "按名定位", UDim2.fromOffset(76, 26), UDim2.new(1, -156, 0, 2), COL.panel, function()
 		app.autoDetect()
 	end)
-	button(canvasRow, "TL", UDim2.fromOffset(34, 26), UDim2.new(1, -74, 0, 2), COL.panel, function()
+	button(canvasRow, "左上", UDim2.fromOffset(34, 26), UDim2.new(1, -74, 0, 2), COL.panel, function()
 		app.pickCorner("tl")
 	end)
-	button(canvasRow, "BR", UDim2.fromOffset(34, 26), UDim2.new(1, -36, 0, 2), COL.panel, function()
+	button(canvasRow, "右下", UDim2.fromOffset(34, 26), UDim2.new(1, -36, 0, 2), COL.panel, function()
 		app.pickCorner("br")
 	end)
 
-	-- canvas scouting ---------------------------------------------------------
 	local scanRow = row(30)
-	button(scanRow, "Scan canvas", UDim2.fromOffset(96, 26), UDim2.fromOffset(0, 2), COL.accent, function()
+	button(scanRow, "扫描画布", UDim2.fromOffset(96, 26), UDim2.fromOffset(0, 2), COL.accent, function()
 		app.scanCanvas()
 	end)
-	button(scanRow, "Next", UDim2.fromOffset(56, 26), UDim2.fromOffset(102, 2), COL.panel, function()
+	button(scanRow, "下一个", UDim2.fromOffset(60, 26), UDim2.fromOffset(102, 2), COL.panel, function()
 		app.nextCandidate()
 	end)
-	app.candLabel = label(scanRow, "auto-find the drawing surface", UDim2.new(1, -168, 1, 0), UDim2.fromOffset(166, 6), COL.dim)
+	app.candLabel = label(scanRow, "自动寻找画布表面", UDim2.new(1, -172, 1, 0), UDim2.fromOffset(170, 6), COL.dim)
 
 	local profileRow = row(30)
-	button(profileRow, "Save profile", UDim2.fromOffset(96, 26), UDim2.fromOffset(0, 2), COL.panel, function()
+	button(profileRow, "保存参数", UDim2.fromOffset(96, 26), UDim2.fromOffset(0, 2), COL.panel, function()
 		app.saveProfile()
 	end)
-	button(profileRow, "Copy profile", UDim2.fromOffset(96, 26), UDim2.fromOffset(102, 2), COL.panel, function()
+	button(profileRow, "复制参数", UDim2.fromOffset(96, 26), UDim2.fromOffset(102, 2), COL.panel, function()
 		app.copyProfile()
 	end)
 	local placeId, placeName = app.serverInfo()
 	app.placeLabel = label(profileRow, string.format("%s [%s]", tostring(placeName), tostring(placeId)),
 		UDim2.new(1, -208, 1, 0), UDim2.fromOffset(204, 6), COL.dim)
 
-	-- grid / style ------------------------------------------------------------
+	-- 网格 / 笔触 -------------------------------------------------------------
 	local gridRow = row(30)
-	label(gridRow, "Grid", UDim2.fromOffset(34, 26), UDim2.fromOffset(0, 6), COL.dim)
-	app.gridWField = field(gridRow, tostring(app.cfg.gridW or 0), UDim2.fromOffset(52, 26), UDim2.fromOffset(36, 2), function(t)
+	label(gridRow, "网格", UDim2.fromOffset(30, 26), UDim2.fromOffset(0, 6), COL.dim)
+	app.gridWField = field(gridRow, tostring(app.cfg.gridW or 0), UDim2.fromOffset(52, 26), UDim2.fromOffset(32, 2), function(t)
 		app.cfg.gridW = tonumber(t) or nil
 		app.cfg.gridLocked = true
 	end)
-	app.gridHField = field(gridRow, tostring(app.cfg.gridH or 0), UDim2.fromOffset(52, 26), UDim2.fromOffset(94, 2), function(t)
+	app.gridHField = field(gridRow, tostring(app.cfg.gridH or 0), UDim2.fromOffset(52, 26), UDim2.fromOffset(90, 2), function(t)
 		app.cfg.gridH = tonumber(t) or nil
 		app.cfg.gridLocked = true
 	end)
-	label(gridRow, "spacing", UDim2.fromOffset(54, 26), UDim2.fromOffset(152, 6), COL.dim)
-	app.spacingField = field(gridRow, tostring(app.cfg.spacing or 8), UDim2.fromOffset(44, 26), UDim2.fromOffset(206, 2), function(t)
+	label(gridRow, "间距", UDim2.fromOffset(30, 26), UDim2.fromOffset(148, 6), COL.dim)
+	app.spacingField = field(gridRow, tostring(app.cfg.spacing or 8), UDim2.fromOffset(44, 26), UDim2.fromOffset(180, 2), function(t)
 		app.cfg.spacing = tonumber(t) or 8
 		app.cfg.gridLocked = false
 		app.applySpacing()
 	end)
-	app.planBtn = button(gridRow, "Plan", UDim2.fromOffset(96, 26), UDim2.fromOffset(258, 2), COL.panel, function()
+	app.planBtn = button(gridRow, "重新规划", UDim2.fromOffset(96, 26), UDim2.fromOffset(232, 2), COL.panel, function()
 		app.makePlan()
 	end)
 
 	local styleRow = row(30)
-	app.modeBtn = button(styleRow, "Mode: " .. (app.cfg.mode or "dots"), UDim2.fromOffset(112, 26), UDim2.fromOffset(0, 2), COL.panel, function()
-		app.cfg.mode = (app.cfg.mode == "lines") and "dots" or "lines"
-		app.modeBtn.Text = "Mode: " .. app.cfg.mode
-	end)
-	label(styleRow, "delay", UDim2.fromOffset(38, 26), UDim2.fromOffset(118, 6), COL.dim)
-	app.delayField = field(styleRow, tostring(app.cfg.stepDelay or 0.01), UDim2.fromOffset(52, 26), UDim2.fromOffset(158, 2), function(t)
+	app.modeBtn = button(styleRow, "笔触：" .. (app.cfg.mode == "lines" and "拖线" or "点击"),
+		UDim2.fromOffset(100, 26), UDim2.fromOffset(0, 2), COL.panel, function()
+			app.cfg.mode = (app.cfg.mode == "lines") and "dots" or "lines"
+			app.modeBtn.Text = "笔触：" .. (app.cfg.mode == "lines" and "拖线" or "点击")
+		end)
+	label(styleRow, "间隔", UDim2.fromOffset(30, 26), UDim2.fromOffset(106, 6), COL.dim)
+	app.delayField = field(styleRow, tostring(app.cfg.stepDelay or 0.01), UDim2.fromOffset(46, 26), UDim2.fromOffset(136, 2), function(t)
 		app.cfg.stepDelay = tonumber(t) or 0
 	end)
-	label(styleRow, "steps", UDim2.fromOffset(38, 26), UDim2.fromOffset(214, 6), COL.dim)
-	app.stepsField = field(styleRow, tostring(app.cfg.lineSteps or 1), UDim2.fromOffset(40, 26), UDim2.fromOffset(252, 2), function(t)
+	label(styleRow, "补点", UDim2.fromOffset(30, 26), UDim2.fromOffset(188, 6), COL.dim)
+	app.stepsField = field(styleRow, tostring(app.cfg.lineSteps or 1), UDim2.fromOffset(36, 26), UDim2.fromOffset(218, 2), function(t)
 		app.cfg.lineSteps = tonumber(t) or 1
 	end)
-	app.thresholdField = field(styleRow, tostring(app.cfg.threshold or 0.5), UDim2.fromOffset(46, 26), UDim2.fromOffset(300, 2), function(t)
+	label(styleRow, "阈值", UDim2.fromOffset(30, 26), UDim2.fromOffset(260, 6), COL.dim)
+	app.thresholdField = field(styleRow, tostring(app.cfg.threshold or 0.5), UDim2.fromOffset(46, 26), UDim2.fromOffset(290, 2), function(t)
 		app.cfg.threshold = tonumber(t) or 0.5
 	end)
-	label(styleRow, "thr", UDim2.fromOffset(26, 26), UDim2.fromOffset(348, 6), COL.dim)
 
 	local toggleRow = row(30)
-	toggle(toggleRow, "invert", UDim2.fromOffset(78, 26), UDim2.fromOffset(0, 2), app.cfg.invert, function(v)
+	toggle(toggleRow, "反相", UDim2.fromOffset(66, 26), UDim2.fromOffset(0, 2), app.cfg.invert, function(v)
 		app.cfg.invert = v
 	end)
-	toggle(toggleRow, "edges", UDim2.fromOffset(78, 26), UDim2.fromOffset(82, 2), app.cfg.edges, function(v)
+	toggle(toggleRow, "描边", UDim2.fromOffset(66, 26), UDim2.fromOffset(70, 2), app.cfg.edges, function(v)
 		app.cfg.edges = v
 	end)
-	toggle(toggleRow, "dither", UDim2.fromOffset(78, 26), UDim2.fromOffset(164, 2), app.cfg.dither, function(v)
+	toggle(toggleRow, "抖动", UDim2.fromOffset(66, 26), UDim2.fromOffset(140, 2), app.cfg.dither, function(v)
 		app.cfg.dither = v
 	end)
-	toggle(toggleRow, "rotate90", UDim2.fromOffset(90, 26), UDim2.fromOffset(248, 2), app.cfg.rotate == 90, function(v)
+	toggle(toggleRow, "旋转90°", UDim2.fromOffset(88, 26), UDim2.fromOffset(210, 2), app.cfg.rotate == 90, function(v)
 		app.cfg.rotate = v and 90 or 0
 		app.refreshMapper()
 	end)
 
 	local flipRow = row(30)
-	toggle(flipRow, "flip X", UDim2.fromOffset(78, 26), UDim2.fromOffset(0, 2), app.cfg.flipX, function(v)
+	toggle(flipRow, "左右翻转", UDim2.fromOffset(88, 26), UDim2.fromOffset(0, 2), app.cfg.flipX, function(v)
 		app.cfg.flipX = v
 		app.refreshMapper()
 	end)
-	toggle(flipRow, "flip Y", UDim2.fromOffset(78, 26), UDim2.fromOffset(82, 2), app.cfg.flipY, function(v)
+	toggle(flipRow, "上下翻转", UDim2.fromOffset(88, 26), UDim2.fromOffset(92, 2), app.cfg.flipY, function(v)
 		app.cfg.flipY = v
 		app.refreshMapper()
 	end)
-	toggle(flipRow, "preview", UDim2.fromOffset(86, 26), UDim2.fromOffset(164, 2), true, function(v)
+	toggle(flipRow, "预览", UDim2.fromOffset(60, 26), UDim2.fromOffset(184, 2), true, function(v)
 		if v then
 			app.preview()
 		else
 			Drawer.clearPreview()
 		end
 	end)
-	button(flipRow, "inset +", UDim2.fromOffset(62, 26), UDim2.fromOffset(258, 2), COL.panel, function()
+	button(flipRow, "内缩+", UDim2.fromOffset(56, 26), UDim2.fromOffset(258, 2), COL.panel, function()
 		app.cfg.inset = (app.cfg.inset or 0) + 2
 		app.refreshMapper()
-		app.setStatus("inset " .. tostring(app.cfg.inset) .. "px")
+		app.setStatus("边框内缩 " .. tostring(app.cfg.inset) .. " 像素")
 	end)
 
-	-- actions -----------------------------------------------------------------
+	-- 操作 --------------------------------------------------------------------
 	local actionRow = row(34)
-	app.startBtn = button(actionRow, "Start drawing", UDim2.fromOffset(140, 30), UDim2.fromOffset(0, 2), COL.good, function()
+	app.startBtn = button(actionRow, "开始绘制", UDim2.fromOffset(132, 30), UDim2.fromOffset(0, 2), COL.good, function()
 		app.start()
 	end)
-	app.pauseBtn = button(actionRow, "Pause", UDim2.fromOffset(80, 30), UDim2.fromOffset(146, 2), COL.panel, function()
+	app.pauseBtn = button(actionRow, "暂停", UDim2.fromOffset(76, 30), UDim2.fromOffset(138, 2), COL.panel, function()
 		if Drawer.state.paused then
 			Drawer.resume()
-			app.pauseBtn.Text = "Pause"
+			app.pauseBtn.Text = "暂停"
 		else
 			Drawer.pause()
-			app.pauseBtn.Text = "Resume"
+			app.pauseBtn.Text = "继续"
 		end
 	end)
-	app.stopBtn = button(actionRow, "Stop", UDim2.fromOffset(70, 30), UDim2.fromOffset(232, 2), Color3.fromRGB(52, 34, 38), function()
+	app.stopBtn = button(actionRow, "停止", UDim2.fromOffset(70, 30), UDim2.fromOffset(220, 2), Color3.fromRGB(52, 34, 38), function()
 		Drawer.stop()
-		app.pauseBtn.Text = "Pause"
+		app.pauseBtn.Text = "暂停"
 	end)
-	button(actionRow, "Hide", UDim2.fromOffset(58, 30), UDim2.fromOffset(306, 2), COL.panel, function()
+	button(actionRow, "隐藏", UDim2.fromOffset(56, 30), UDim2.fromOffset(296, 2), COL.panel, function()
 		gui.Enabled = false
 	end)
 
-	-- status ------------------------------------------------------------------
+	-- 状态 --------------------------------------------------------------------
 	app.progressBg = new("Frame", {
 		Parent = root,
 		Size = UDim2.new(1, -24, 0, 8),
@@ -382,7 +381,7 @@ function Gui.mount(app)
 	corner(app.progressFill, 4)
 	y = y + 16
 
-	app.statusLabel = label(root, "ready — " .. tostring(app.cfg.image or ""), UDim2.new(1, -24, 0, 20), UDim2.fromOffset(12, y), COL.dim)
+	app.statusLabel = label(root, "就绪 · " .. tostring(app.cfg.image or ""), UDim2.new(1, -24, 0, 20), UDim2.fromOffset(12, y), COL.dim)
 	y = y + 22
 
 	app.logBox = new("ScrollingFrame", {
@@ -397,12 +396,12 @@ function Gui.mount(app)
 	})
 	corner(app.logBox, 6)
 	stroke(app.logBox, COL.line)
-	local layout = new("UIListLayout", {
+	new("UIListLayout", {
 		Parent = app.logBox,
 		Padding = UDim.new(0, 1),
 		SortOrder = Enum.SortOrder.LayoutOrder,
 	})
-	local padding = new("UIPadding", {
+	new("UIPadding", {
 		Parent = app.logBox,
 		PaddingLeft = UDim.new(0, 6),
 		PaddingTop = UDim.new(0, 4),
@@ -440,8 +439,8 @@ function Gui.mount(app)
 		gui:Destroy()
 	end
 
-	app.log("loaded on " .. Exec.identify(), COL.dim)
-	app.log("input backend: " .. Input.describe(), COL.dim)
+	app.log("已加载 · 执行器：" .. Exec.identify(), COL.dim)
+	app.log("输入后端：" .. Input.describe(), COL.dim)
 	return gui
 end
 

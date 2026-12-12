@@ -104,7 +104,7 @@ local function selectColor(cfg, colorIdx, hooks)
 		if not state.warnedColor then
 			state.warnedColor = true
 			if hooks and hooks.onStatus then
-				hooks.onStatus("palette entry " .. tostring(colorIdx) .. " has no screen position; drawing with the current colour")
+				hooks.onStatus("调色板第 " .. tostring(colorIdx) .. " 项没有屏幕坐标，沿用当前颜色")
 			end
 		end
 		return
@@ -114,7 +114,7 @@ local function selectColor(cfg, colorIdx, hooks)
 		task.wait(cfg.colorDelay)
 	end
 	if hooks and hooks.onStatus then
-		hooks.onStatus("colour " .. tostring(entry.color or colorIdx))
+		hooks.onStatus("切换颜色：" .. tostring(entry.color or colorIdx))
 	end
 end
 
@@ -214,9 +214,9 @@ function Drawer.run(plan, mapper, cfg, hooks)
 	end
 	if hooks.onStatus then
 		if state.stopped then
-			hooks.onStatus(string.format("stopped after %d/%d in %.1fs", state.done, state.total, elapsed))
+			hooks.onStatus(string.format("已停止：%d/%d，用时 %.1f 秒", state.done, state.total, elapsed))
 		else
-			hooks.onStatus(string.format("done: %d/%d in %.1fs", state.done, state.total, elapsed))
+			hooks.onStatus(string.format("绘制完成：%d/%d，用时 %.1f 秒", state.done, state.total, elapsed))
 		end
 	end
 	return state.done, elapsed
@@ -225,7 +225,7 @@ end
 -- Ghost preview of the plan on screen with the executor's Drawing API.
 function Drawer.preview(plan, mapper, cfg)
 	if not Exec.hasDrawing() then
-		return false, "Drawing API not available"
+		return false, "执行器没有 Drawing 库"
 	end
 	Drawer.clearPreview()
 	local objects = {}
@@ -254,7 +254,7 @@ function Drawer.preview(plan, mapper, cfg)
 		end
 	end
 	Drawer._preview = objects
-	return true, string.format("%d preview dots", #objects)
+	return true, string.format("预览 %d 个点", #objects)
 end
 
 function Drawer.clearPreview()

@@ -318,6 +318,28 @@ end
 check("draws on the scanned canvas", scanPlan ~= nil and scanClicks == scanPlan.ink,
 	scanClicks .. " vs " .. tostring(scanPlan and scanPlan.ink))
 
+-- 15. the panel speaks Chinese -------------------------------------------
+local texts = {}
+local function walk(node)
+	for _, child in ipairs(node:GetDescendants()) do
+		if type(child.Text) == "string" then
+			texts[#texts + 1] = child.Text
+		end
+	end
+end
+walk(game:GetService("CoreGui"))
+local allText = table.concat(texts, "\n")
+local function has(snippet)
+	return allText:find(snippet, 1, true) ~= nil
+end
+check("GUI has 开始绘制 button", has("开始绘制"))
+check("GUI has 扫描画布 button", has("扫描画布"))
+check("GUI has 载入 button", has("载入"))
+check("GUI has 保存参数 button", has("保存参数"))
+check("GUI shows 服务器 label", has("服务器") or has("Mock Drawing Place"))
+check("GUI is not left in English", not has("Start drawing") and not has("Scan canvas") and not has("Save profile"),
+	allText:sub(1, 120))
+
 print(string.format("\n%d passed, %d failed", pass, fail))
 if fail > 0 then
 	error("e2e tests failed")
