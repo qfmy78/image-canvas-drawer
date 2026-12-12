@@ -2342,13 +2342,13 @@ function Gui.mount(app)
 
 	-- 图片 --------------------------------------------------------------------
 	local srcRow = row(30)
-	app.srcField = field(srcRow, app.cfg.image, UDim2.new(1, -96, 0, 26), UDim2.fromOffset(0, 2), function(text)
+	app.srcField = field(srcRow, app.cfg.image, UDim2.new(1, -98, 0, 26), UDim2.fromOffset(0, 2), function(text)
 		app.cfg.image = text
 	end)
-	button(srcRow, "载入", UDim2.fromOffset(60, 26), UDim2.new(1, -66, 0, 2), COL.accent, function()
+	button(srcRow, "载入", UDim2.fromOffset(56, 26), UDim2.fromOffset(280, 2), COL.accent, function()
 		app.loadImage(app.srcField.Text)
 	end)
-	button(srcRow, "适配", UDim2.fromOffset(28, 26), UDim2.new(1, -30, 0, 2), COL.panel, function()
+	button(srcRow, "适配", UDim2.fromOffset(30, 26), UDim2.fromOffset(340, 2), COL.panel, function()
 		app.cfg.gridLocked = false
 		app.applySpacing()
 	end)
@@ -2415,16 +2415,16 @@ function Gui.mount(app)
 			app.cfg.mode = (app.cfg.mode == "lines") and "dots" or "lines"
 			app.modeBtn.Text = "笔触：" .. (app.cfg.mode == "lines" and "拖线" or "点击")
 		end)
-	label(styleRow, "间隔", UDim2.fromOffset(30, 26), UDim2.fromOffset(106, 6), COL.dim)
+	label(styleRow, "间隔", UDim2.fromOffset(30, 26), UDim2.fromOffset(104, 6), COL.dim)
 	app.delayField = field(styleRow, tostring(app.cfg.stepDelay or 0.01), UDim2.fromOffset(46, 26), UDim2.fromOffset(136, 2), function(t)
 		app.cfg.stepDelay = tonumber(t) or 0
 	end)
-	label(styleRow, "补点", UDim2.fromOffset(30, 26), UDim2.fromOffset(188, 6), COL.dim)
-	app.stepsField = field(styleRow, tostring(app.cfg.lineSteps or 1), UDim2.fromOffset(36, 26), UDim2.fromOffset(218, 2), function(t)
+	label(styleRow, "补点", UDim2.fromOffset(30, 26), UDim2.fromOffset(186, 6), COL.dim)
+	app.stepsField = field(styleRow, tostring(app.cfg.lineSteps or 1), UDim2.fromOffset(36, 26), UDim2.fromOffset(216, 2), function(t)
 		app.cfg.lineSteps = tonumber(t) or 1
 	end)
-	label(styleRow, "阈值", UDim2.fromOffset(30, 26), UDim2.fromOffset(260, 6), COL.dim)
-	app.thresholdField = field(styleRow, tostring(app.cfg.threshold or 0.5), UDim2.fromOffset(46, 26), UDim2.fromOffset(290, 2), function(t)
+	label(styleRow, "阈值", UDim2.fromOffset(30, 26), UDim2.fromOffset(258, 6), COL.dim)
+	app.thresholdField = field(styleRow, tostring(app.cfg.threshold or 0.5), UDim2.fromOffset(46, 26), UDim2.fromOffset(288, 2), function(t)
 		app.cfg.threshold = tonumber(t) or 0.5
 	end)
 
